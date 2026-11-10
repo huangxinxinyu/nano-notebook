@@ -258,3 +258,32 @@ func TestEmbeddedDeepSeekFlashResearchPolicyResolvesItsOwnCapability(t *testing.
 		t.Fatalf("release=%+v ok=%v", release, ok)
 	}
 }
+
+func TestReleaseV59CompactsEveryRootAt256K(t *testing.T) {
+	catalog, err := LoadEmbedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, ok := catalog.ResolveRelease(MustParseReference("nano.default@59"))
+	previous, previousOK := catalog.ResolveRelease(MustParseReference("nano.default@58"))
+	if !ok || !previousOK || len(release.Roots) != len(previous.Roots) {
+		t.Fatalf("release=%+v previous=%+v", release, previous)
+	}
+	for root, reference := range release.Roots {
+		definition, ok := catalog.ResolveDefinition(reference)
+		prior, priorOK := catalog.ResolveDefinition(previous.Roots[root])
+		if !ok || !priorOK || definition.Version != prior.Version+1 {
+			t.Fatalf("root %s: definition=%+v prior=%+v", root, definition, prior)
+		}
+		resolved, err := catalog.ResolveModelContextPolicy(definition.ModelPolicy)
+		priorResolved, priorErr := catalog.ResolveModelContextPolicy(prior.ModelPolicy)
+		if err != nil || priorErr != nil {
+			t.Fatalf("root %s: err=%v prior=%v", root, err, priorErr)
+		}
+		if resolved.Budgets.CompactionTriggerTokens != 256_000 || priorResolved.Budgets.CompactionTriggerTokens != 512_000 ||
+			resolved.Policy.KeepRecentTokens != priorResolved.Policy.KeepRecentTokens ||
+			resolved.Capability != priorResolved.Capability || resolved.Budgets.SafeInputTokens != priorResolved.Budgets.SafeInputTokens {
+			t.Fatalf("root %s: context=%+v prior=%+v", root, resolved, priorResolved)
+		}
+	}
+}
