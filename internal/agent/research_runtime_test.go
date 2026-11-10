@@ -6,23 +6,60 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/huangxinxinyu/nano-notebook/internal/agentcatalog"
 	"github.com/huangxinxinyu/nano-notebook/internal/models"
 	"github.com/huangxinxinyu/nano-notebook/internal/skillcatalog"
 )
 
 func TestResearchWorkflowSkillIsMandatoryOnlyForThresholdRuntime(t *testing.T) {
 	catalog := skillcatalog.MustLoadEmbedded()
-	guidanceV1, err := researchWorkflowSkillPrompt(Execution{AgentConfigID: "research.executor@16"}, catalog)
+	guidanceV1, err := researchWorkflowSkillPrompt(Execution{AgentConfigID: "research.executor@16"}, []byte(`["skill.research-workflow@1"]`), catalog)
 	if err != nil || !strings.Contains(guidanceV1, "rewrite_todo_list") || !strings.Contains(guidanceV1, "navigation only") || strings.Contains(guidanceV1, "entry_id") {
 		t.Fatalf("v1 guidance=%q err=%v", guidanceV1, err)
 	}
-	guidanceV2, err := researchWorkflowSkillPrompt(Execution{AgentConfigID: "research.executor@17"}, catalog)
+	guidanceV2, err := researchWorkflowSkillPrompt(Execution{AgentConfigID: "research.executor@17"}, []byte(`["skill.research-workflow@2","skill.source-reading@4"]`), catalog)
 	if err != nil || !strings.Contains(guidanceV2, "source_id") || !strings.Contains(guidanceV2, "entry_id") {
 		t.Fatalf("v2 guidance=%q err=%v", guidanceV2, err)
 	}
-	legacy, err := researchWorkflowSkillPrompt(Execution{AgentConfigID: "research.executor@9"}, catalog)
+	legacy, err := researchWorkflowSkillPrompt(Execution{AgentConfigID: "research.executor@9"}, nil, catalog)
 	if err != nil || legacy != "" {
 		t.Fatalf("legacy guidance=%q err=%v", legacy, err)
+	}
+}
+
+func TestResearchWorkflowSkillVersionComesFromTheDefinitionAllowlist(t *testing.T) {
+	catalog := skillcatalog.MustLoadEmbedded()
+	// A Definition past the old version cutoff that pins the earlier
+	// workflow gets that workflow, not one chosen by its executor version.
+	guidance, err := researchWorkflowSkillPrompt(Execution{AgentConfigID: "research.executor@46"}, []byte(`["skill.research-workflow@1"]`), catalog)
+	if err != nil || strings.Contains(guidance, "entry_id") || !strings.Contains(guidance, "navigation only") {
+		t.Fatalf("guidance=%q err=%v", guidance, err)
+	}
+	for _, allowlist := range []string{`[]`, `["skill.source-reading@4"]`, `["skill.research-workflow@1","skill.research-workflow@2"]`, `["skill.research-workflow@99"]`} {
+		if _, err := researchWorkflowSkillPrompt(Execution{AgentConfigID: "research.executor@46"}, []byte(allowlist), catalog); err == nil {
+			t.Fatalf("allowlist %s: want error", allowlist)
+		}
+	}
+}
+
+func TestEveryThresholdResearchDefinitionPinsOneWorkflowSkill(t *testing.T) {
+	definitions, err := agentcatalog.LoadEmbedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	skills := skillcatalog.MustLoadEmbedded()
+	for _, definition := range definitions.Definitions() {
+		execution := Execution{AgentConfigID: definition.Reference().String()}
+		if !isThresholdResearchExecution(execution) {
+			continue
+		}
+		allowlist, err := json.Marshal(definition.Skills)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := researchWorkflowSkillPrompt(execution, allowlist, skills); err != nil {
+			t.Fatalf("%s: %v", definition.Reference(), err)
+		}
 	}
 }
 

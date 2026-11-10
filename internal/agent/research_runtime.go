@@ -261,7 +261,7 @@ func (r *ResearchRuntime) buildDecisionRequest(ctx context.Context, execution Ex
 		originalRequest = execution.SubagentTask
 	}
 	system += "\n\n" + researchExecutionControlPrompt(execution.ActionBatchLimit)
-	workflow, err := researchWorkflowSkillPrompt(execution, r.skills)
+	workflow, err := researchWorkflowSkillPrompt(execution, skillAllowlist, r.skills)
 	if err != nil {
 		return models.ModelRequest{}, err
 	}
@@ -451,18 +451,37 @@ func assembleThresholdResearchMessages(system, request models.ModelMessage, traj
 	return messages
 }
 
-func researchWorkflowSkillPrompt(execution Execution, skills skillcatalog.Catalog) (string, error) {
+// researchWorkflowSkillPrompt injects the workflow Skill version that the
+// Run's pinned Definition allows, so a new workflow version takes effect only
+// through a new Definition.
+func researchWorkflowSkillPrompt(execution Execution, allowlist []byte, skills skillcatalog.Catalog) (string, error) {
 	if !isThresholdResearchExecution(execution) {
 		return "", nil
 	}
-	version := 1
-	reference, err := agentcatalog.ParseReference(execution.AgentConfigID)
-	if err == nil && reference.Identity == "research.executor" && reference.Version >= 17 {
-		version = 2
+	var references []string
+	if err := json.Unmarshal(allowlist, &references); err != nil {
+		return "", fmt.Errorf("Research Skill allowlist is invalid: %w", err)
 	}
-	skill, ok := skills.Resolve("skill.research-workflow", version)
+	var workflow agentcatalog.Reference
+	for _, value := range references {
+		reference, err := agentcatalog.ParseReference(value)
+		if err != nil {
+			return "", err
+		}
+		if reference.Identity != "skill.research-workflow" {
+			continue
+		}
+		if workflow.Identity != "" {
+			return "", fmt.Errorf("Research Definition %s allows more than one workflow Skill", execution.AgentConfigID)
+		}
+		workflow = reference
+	}
+	if workflow.Identity == "" {
+		return "", fmt.Errorf("Research Definition %s allows no workflow Skill", execution.AgentConfigID)
+	}
+	skill, ok := skills.Resolve(workflow.Identity, workflow.Version)
 	if !ok {
-		return "", fmt.Errorf("Research workflow Skill skill.research-workflow@%d is missing", version)
+		return "", fmt.Errorf("Research workflow Skill %s is missing", workflow)
 	}
 	return strings.TrimSpace(skill.Body), nil
 }
