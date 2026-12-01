@@ -444,7 +444,9 @@ services:
     restart: unless-stopped
 
   prometheus:
+    # Off by default to keep the host small; start with --profile observability.
     image: prom/prometheus:v3.1.0
+    profiles: [observability]
     volumes:
       - ../observability/prometheus/prometheus.prod.yml:/etc/prometheus/prometheus.yml:ro
       - ../observability/prometheus/rules:/etc/prometheus/rules:ro
@@ -462,6 +464,7 @@ services:
 
   grafana:
     image: grafana/grafana:11.4.0
+    profiles: [observability]
     depends_on:
       prometheus:
         condition: service_started
