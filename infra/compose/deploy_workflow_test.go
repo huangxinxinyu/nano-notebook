@@ -144,3 +144,21 @@ func readDeploymentFile(t *testing.T, path string) string {
 	}
 	return string(data)
 }
+
+func TestDeployWorkflowStopsOnlyTheHostItStarted(t *testing.T) {
+	workflow := readDeploymentFile(t, "../../.github/workflows/deploy.yml")
+	for _, required := range []string{
+		`aws ec2 start-instances --instance-ids "$INSTANCE_ID"`,
+		`echo "started=true" >>"$GITHUB_OUTPUT"`,
+		"if: always() && steps.ec2.outputs.started == 'true'",
+		`aws ec2 stop-instances --instance-ids "$INSTANCE_ID"`,
+	} {
+		if !strings.Contains(workflow, required) {
+			t.Errorf("deploy workflow is missing %q", required)
+		}
+	}
+	if strings.Index(workflow, "name: Start EC2") > strings.Index(workflow, "uses: appleboy/ssh-action") ||
+		strings.Index(workflow, "name: Stop EC2") < strings.Index(workflow, "uses: appleboy/ssh-action") {
+		t.Error("deploy workflow does not start the host before SSH and stop it after")
+	}
+}

@@ -171,6 +171,37 @@ jobs:
             echo "restart=${restart[*]}" >>"$GITHUB_OUTPUT"
           fi
 
+      # Production stays stopped between deploys. Start it only for this run,
+      # and remember whether this run started it so a running host someone is
+      # using is left running afterwards.
+      - name: Start EC2
+        id: ec2
+        env:
+          INSTANCE_ID: ${{ vars.NANO_EC2_INSTANCE_ID }}
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+        run: |
+          set -euo pipefail
+          state="$(aws ec2 describe-instances --instance-ids "$INSTANCE_ID" \
+            --query 'Reservations[0].Instances[0].State.Name' --output text)"
+          echo "instance was $state"
+          if [ "$state" = stopping ]; then
+            aws ec2 wait instance-stopped --instance-ids "$INSTANCE_ID"
+            state=stopped
+          fi
+          if [ "$state" = stopped ]; then
+            aws ec2 start-instances --instance-ids "$INSTANCE_ID" >/dev/null
+            echo "started=true" >>"$GITHUB_OUTPUT"
+          fi
+          aws ec2 wait instance-running --instance-ids "$INSTANCE_ID"
+          for _ in $(seq 1 60); do
+            if nc -z -w 3 "$EC2_HOST" 22; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "SSH did not open on the instance" >&2
+          exit 1
+
       - name: Deploy to EC2
         uses: appleboy/ssh-action@v1
         env:
@@ -245,3 +276,11 @@ jobs:
             docker compose --env-file "$compose_env" -f infra/compose/compose.prod.yaml ps
 
             docker image prune -af --filter "until=24h"
+
+      # Stop the host again even when the deploy failed: the logs above are
+      # already captured, and a forgotten running instance is what costs money.
+      - name: Stop EC2
+        if: always() && steps.ec2.outputs.started == 'true'
+        env:
+          INSTANCE_ID: ${{ vars.NANO_EC2_INSTANCE_ID }}
+        run: aws ec2 stop-instances --instance-ids "$INSTANCE_ID" >/dev/null
