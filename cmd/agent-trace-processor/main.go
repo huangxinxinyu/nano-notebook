@@ -134,12 +134,12 @@ func loadConfig(getenv func(string) string) (config, error) {
 		ReplayStagingS3: objectstore.S3Config{
 			Endpoint: value("NANO_REPLAY_STAGING_S3_ENDPOINT", ""), AccessKeyID: value("NANO_REPLAY_STAGING_S3_ACCESS_KEY_ID", ""),
 			SecretAccessKey: value("NANO_REPLAY_STAGING_S3_SECRET_ACCESS_KEY", ""), Bucket: value("NANO_REPLAY_STAGING_S3_BUCKET", ""),
-			Region: value("NANO_REPLAY_STAGING_S3_REGION", "us-east-1"),
+			Region: value("NANO_REPLAY_STAGING_S3_REGION", "us-east-1"), Credentials: value("NANO_S3_CREDENTIALS", objectstore.CredentialsStatic),
 		},
 		ReplayS3: objectstore.S3Config{
 			Endpoint: value("NANO_REPLAY_S3_ENDPOINT", ""), AccessKeyID: value("NANO_REPLAY_S3_ACCESS_KEY_ID", ""),
 			SecretAccessKey: value("NANO_REPLAY_S3_SECRET_ACCESS_KEY", ""), Bucket: value("NANO_REPLAY_S3_BUCKET", ""),
-			Region: value("NANO_REPLAY_S3_REGION", "us-east-1"),
+			Region: value("NANO_REPLAY_S3_REGION", "us-east-1"), Credentials: value("NANO_S3_CREDENTIALS", objectstore.CredentialsStatic),
 		},
 		MetricsAddr: value("NANO_AGENT_TRACE_PROCESSOR_METRICS_ADDR", "0.0.0.0:9096"),
 	}
@@ -152,8 +152,7 @@ func loadConfig(getenv func(string) string) (config, error) {
 		parsed.PurgeTopic == parsed.Topic || parsed.PurgeProducerID == "" || parsed.QuarantineTopic == "" ||
 		parsed.GroupID == "" || parsed.ClientID == "" || parsed.ProducerIDPrefix == "" || parsed.MaxPollRecords < 1 ||
 		parsed.FetchMaxBytes < 1 || parsed.FetchMaxWait <= 0 || parsed.SessionTimeout <= 0 || parsed.RebalanceTimeout <= 0 ||
-		parsed.ReplayStagingS3.Endpoint == "" || parsed.ReplayStagingS3.AccessKeyID == "" || parsed.ReplayStagingS3.SecretAccessKey == "" || parsed.ReplayStagingS3.Bucket == "" ||
-		parsed.ReplayS3.Endpoint == "" || parsed.ReplayS3.AccessKeyID == "" || parsed.ReplayS3.SecretAccessKey == "" || parsed.ReplayS3.Bucket == "" || parsed.MetricsAddr == "" {
+		!parsed.ReplayStagingS3.Complete() || !parsed.ReplayS3.Complete() || parsed.MetricsAddr == "" {
 		return config{}, errors.New("Agent Trace Processor configuration is incomplete or inconsistent")
 	}
 	return parsed, nil

@@ -257,6 +257,7 @@ func loadControlPlaneConfig() (controlPlaneConfig, error) {
 			Bucket:          env("NANO_SOURCE_S3_BUCKET", "nano-sources"),
 			Region:          env("NANO_SOURCE_S3_REGION", "us-east-1"),
 			UseTLS:          sourceUseTLS,
+			Credentials:     env("NANO_S3_CREDENTIALS", objectstore.CredentialsStatic),
 		},
 		WebReaderURL:          strings.TrimRight(env("NANO_WEB_READER_URL", "http://127.0.0.1:8085"), "/"),
 		WebReaderServiceToken: env("NANO_WEB_READER_SERVICE_TOKEN", "nano-local-reader-token"),

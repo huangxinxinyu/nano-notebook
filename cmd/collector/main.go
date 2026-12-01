@@ -93,6 +93,7 @@ func loadConfig() (collectorConfig, error) {
 			SecretAccessKey: env("NANO_REPLAY_STAGING_S3_SECRET_ACCESS_KEY", "nano-password"),
 			Bucket:          env("NANO_REPLAY_STAGING_S3_BUCKET", "nano-agent-replay-staging"),
 			Region:          env("NANO_REPLAY_STAGING_S3_REGION", "us-east-1"), UseTLS: stagingUseTLS,
+			Credentials: env("NANO_S3_CREDENTIALS", objectstore.CredentialsStatic),
 		},
 		ReplayS3: objectstore.S3Config{
 			Endpoint:        env("NANO_REPLAY_S3_ENDPOINT", "127.0.0.1:59000"),
@@ -100,6 +101,7 @@ func loadConfig() (collectorConfig, error) {
 			SecretAccessKey: env("NANO_REPLAY_S3_SECRET_ACCESS_KEY", "nano-password"),
 			Bucket:          env("NANO_REPLAY_S3_BUCKET", "nano-agent-replay"),
 			Region:          env("NANO_REPLAY_S3_REGION", "us-east-1"), UseTLS: replayUseTLS,
+			Credentials: env("NANO_S3_CREDENTIALS", objectstore.CredentialsStatic),
 		},
 	}
 	clickHouseInvalid := len(config.ClickHouseAddr) == 0 || strings.TrimSpace(config.ClickHouseAddr[0]) == "" || config.ClickHouseDatabase == "" ||
@@ -108,10 +110,7 @@ func loadConfig() (collectorConfig, error) {
 		strings.TrimSpace(config.ServiceToken) == "" || strings.TrimSpace(config.QueryToken) == "" ||
 		(strings.TrimSpace(config.ProducerID) == "" && strings.TrimSpace(config.ProducerIDPrefix) == "") ||
 		config.MaxBodyBytes < 1 ||
-		strings.TrimSpace(config.ReplayStagingS3.Endpoint) == "" || strings.TrimSpace(config.ReplayStagingS3.AccessKeyID) == "" ||
-		strings.TrimSpace(config.ReplayStagingS3.SecretAccessKey) == "" || strings.TrimSpace(config.ReplayStagingS3.Bucket) == "" ||
-		strings.TrimSpace(config.ReplayS3.Endpoint) == "" || strings.TrimSpace(config.ReplayS3.AccessKeyID) == "" ||
-		strings.TrimSpace(config.ReplayS3.SecretAccessKey) == "" || strings.TrimSpace(config.ReplayS3.Bucket) == "" {
+		!config.ReplayStagingS3.Complete() || !config.ReplayS3.Complete() {
 		return collectorConfig{}, errors.New("Collector configuration is incomplete or inconsistent")
 	}
 	return config, nil
