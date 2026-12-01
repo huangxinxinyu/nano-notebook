@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT/services/source-map-parser"
+
+docker build --target test -t nano-source-map-parser-test .
+docker run --rm nano-source-map-parser-test
