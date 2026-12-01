@@ -415,6 +415,8 @@ func (s *Store) AcceptInvitation(ctx context.Context, command AcceptInvitationCo
 		Scan(&membership.NotebookID, &membership.UserID, &membership.Role, &membership.CreatedAt); err != nil {
 		return Membership{}, err
 	}
+	// Idempotent replays decode this from JSON in UTC; answer the same way now.
+	membership.CreatedAt = membership.CreatedAt.UTC()
 	if _, err := s.db.Exec(ctx, `
 		update notebook_invitations
 		set state='accepted', accepted_by_user_id=$2, accepted_at=$3, updated_at=$3
