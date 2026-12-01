@@ -262,10 +262,8 @@ func (s *Store) MessageByID(ctx context.Context, messageID string) (Message, boo
 func (s *Store) ListMessages(ctx context.Context, chatID string) ([]Message, error) {
 	rows, err := s.db.Query(ctx, `
 		select m.id, m.chat_id, m.role, m.content, m.created_at, m.steering_run_id,
-			case when m.steering_run_id is null then null else exists(
-				select 1 from agent_run_checkpoints c
-				where c.run_id=m.steering_run_id and c.kind='steering_message' and c.payload->>'message_id'=m.id
-			) end
+			case when m.steering_run_id is null then null
+				else nano_steering_message_delivered(m.steering_run_id, m.id) end
 		from chat_messages m
 		where m.chat_id = $1
 		order by m.created_at, m.id`, chatID)

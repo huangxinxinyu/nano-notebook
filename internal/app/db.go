@@ -3395,6 +3395,28 @@ $$;
 revoke all on function nano_owned_run_checkpoints(text) from public;
 grant execute on function nano_owned_run_checkpoints(text) to nano_app;
 
+-- Chat snapshots mark whether a steering Message reached its Run. Like the
+-- function above, this answers from the checkpoint ledger without granting
+-- nano_app the table: PostgreSQL checks table privileges for every relation a
+-- query names, even inside a branch that never runs.
+create or replace function nano_steering_message_delivered(candidate_run_id text, candidate_message_id text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = pg_catalog, public
+as $$
+	select public.nano_run_owned(candidate_run_id) and exists (
+		select 1
+		from public.agent_run_checkpoints checkpoint
+		where checkpoint.run_id=candidate_run_id
+		  and checkpoint.kind='steering_message'
+		  and checkpoint.payload->>'message_id'=candidate_message_id
+	)
+$$;
+revoke all on function nano_steering_message_delivered(text, text) from public;
+grant execute on function nano_steering_message_delivered(text, text) to nano_app;
+
 drop policy if exists agent_runs_private on agent_runs;
 create policy agent_runs_private on agent_runs
 	for all to nano_app
