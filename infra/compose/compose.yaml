@@ -97,7 +97,7 @@ services:
         condition: service_completed_successfully
       clickhouse:
         condition: service_healthy
-      minio-init:
+      object-store-init:
         condition: service_completed_successfully
     environment:
       NANO_CLICKHOUSE_ADDR: clickhouse:9000
@@ -108,11 +108,11 @@ services:
       NANO_AGENT_TRACE_TOPIC: nano.observability.agent-trace.v1
       NANO_AGENT_TRACE_PURGE_TOPIC: nano.observability.agent-trace-purge.v1
       NANO_AGENT_TRACE_PROCESSOR_GROUP_ID: nano-agent-trace-storage-clickhouse-v1
-      NANO_REPLAY_STAGING_S3_ENDPOINT: minio:9000
+      NANO_REPLAY_STAGING_S3_ENDPOINT: object-store:9000
       NANO_REPLAY_STAGING_S3_ACCESS_KEY_ID: nano
       NANO_REPLAY_STAGING_S3_SECRET_ACCESS_KEY: nano-password
       NANO_REPLAY_STAGING_S3_BUCKET: nano-agent-replay-staging
-      NANO_REPLAY_S3_ENDPOINT: minio:9000
+      NANO_REPLAY_S3_ENDPOINT: object-store:9000
       NANO_REPLAY_S3_ACCESS_KEY_ID: nano
       NANO_REPLAY_S3_SECRET_ACCESS_KEY: nano-password
       NANO_REPLAY_S3_BUCKET: nano-agent-replay
@@ -131,7 +131,7 @@ services:
     depends_on:
       clickhouse:
         condition: service_healthy
-      minio-init:
+      object-store-init:
         condition: service_completed_successfully
     environment:
       NANO_COLLECTOR_ADDR: ":8082"
@@ -142,11 +142,11 @@ services:
       NANO_CLICKHOUSE_USER: nano_observability
       NANO_CLICKHOUSE_PASSWORD: nano-observability
       NANO_COLLECTOR_PRODUCER_ID: nano-worker
-      NANO_REPLAY_STAGING_S3_ENDPOINT: minio:9000
+      NANO_REPLAY_STAGING_S3_ENDPOINT: object-store:9000
       NANO_REPLAY_STAGING_S3_ACCESS_KEY_ID: nano
       NANO_REPLAY_STAGING_S3_SECRET_ACCESS_KEY: nano-password
       NANO_REPLAY_STAGING_S3_BUCKET: nano-agent-replay-staging
-      NANO_REPLAY_S3_ENDPOINT: minio:9000
+      NANO_REPLAY_S3_ENDPOINT: object-store:9000
       NANO_REPLAY_S3_ACCESS_KEY_ID: nano
       NANO_REPLAY_S3_SECRET_ACCESS_KEY: nano-password
       NANO_REPLAY_S3_BUCKET: nano-agent-replay
@@ -159,36 +159,37 @@ services:
       timeout: 3s
       retries: 20
 
-  minio:
-    image: minio/minio:RELEASE.2025-09-07T16-13-09Z
-    command: server /data --console-address ":9001"
-    environment:
-      MINIO_ROOT_USER: nano
-      MINIO_ROOT_PASSWORD: nano-password
+  # S3-compatible store for local runs and tests; production uses AWS S3.
+  object-store:
+    image: chrislusf/seaweedfs:4.53
+    command: ["server", "-dir=/data", "-ip.bind=0.0.0.0", "-master.volumeSizeLimitMB=1024", "-s3", "-s3.port=9000", "-s3.config=/etc/seaweedfs/s3.json"]
     ports:
       - "59000:9000"
-      - "59001:9001"
     healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
-      interval: 10s
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9000/healthz >/dev/null"]
+      interval: 5s
       timeout: 5s
-      retries: 20
+      retries: 30
     volumes:
-      - minio-data:/data
+      - ../seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro
+      - object-store-data:/data
 
-  minio-init:
-    image: minio/mc:RELEASE.2025-08-13T08-35-41Z
+  object-store-init:
+    image: amazon/aws-cli:2.40.0
     depends_on:
-      minio:
+      object-store:
         condition: service_healthy
+    environment:
+      AWS_ACCESS_KEY_ID: nano
+      AWS_SECRET_ACCESS_KEY: nano-password
+      AWS_DEFAULT_REGION: us-east-1
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
-        mc alias set local http://minio:9000 nano nano-password
-        mc mb --ignore-existing local/nano-agent-replay-staging
-        mc mb --ignore-existing local/nano-agent-replay
-        mc mb --ignore-existing local/nano-sources
-        mc mb --ignore-existing local/nano-research-workspaces
+        for bucket in nano-agent-replay-staging nano-agent-replay nano-sources nano-research-workspaces; do
+          aws --endpoint-url http://object-store:9000 s3api head-bucket --bucket "$$bucket" 2>/dev/null \
+            || aws --endpoint-url http://object-store:9000 s3api create-bucket --bucket "$$bucket"
+        done
 
   qdrant:
     image: qdrant/qdrant:v1.15.1
@@ -382,7 +383,7 @@ volumes:
   postgres-data:
   kafka-data:
   clickhouse-data:
-  minio-data:
+  object-store-data:
   qdrant-data:
   prometheus-data:
   grafana-data:

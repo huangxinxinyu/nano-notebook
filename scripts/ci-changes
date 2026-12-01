@@ -73,7 +73,7 @@ if [ "$everything" = true ]; then
 else
   go_dirs=()
   while IFS= read -r dir; do go_dirs+=("$dir"); done < <(module_dirs -f '{{.Dir}}' ./...)
-  if touches go.mod go.sum evals scripts/test-go scripts/test-go-readiness "${go_dirs[@]}"; then
+  if touches go.mod go.sum evals infra/seaweedfs scripts/test-go scripts/test-go-readiness "${go_dirs[@]}"; then
     suites+=(go)
   fi
   touches web && suites+=(web)

@@ -168,7 +168,7 @@ func TestDefaultTraceTopologyUsesKafkaAndClickHouse(t *testing.T) {
 	}
 	if stageC.Build.Context != "../.." || stageC.Build.Dockerfile != "infra/agent-trace-processor/Dockerfile" ||
 		stageC.DependsOn["kafka-init"].Condition != "service_completed_successfully" ||
-		stageC.DependsOn["minio-init"].Condition != "service_completed_successfully" {
+		stageC.DependsOn["object-store-init"].Condition != "service_completed_successfully" {
 		t.Fatalf("ClickHouse processor dependencies/build=%#v", stageC)
 	}
 	collector := file.Services["collector"]

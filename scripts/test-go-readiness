@@ -13,7 +13,7 @@ state_dir="${NANO_FAKE_DOCKER_STATE:?}"
 log="$state_dir/docker.log"
 printf '%s\n' "$*" >>"$log"
 
-if [[ "$*" == "compose -f infra/compose/compose.yaml up -d postgres clickhouse minio minio-init tool-result-cache" ]]; then
+if [[ "$*" == "compose -f infra/compose/compose.yaml up -d postgres clickhouse object-store object-store-init tool-result-cache" ]]; then
   exit 0
 fi
 
@@ -22,7 +22,7 @@ if [[ "$*" == *" exec -T clickhouse clickhouse-client "* ]]; then
   exit 0
 fi
 
-if [[ "$*" == "compose -f infra/compose/compose.yaml wait minio-init" ]]; then
+if [[ "$*" == "compose -f infra/compose/compose.yaml wait object-store-init" ]]; then
   exit 0
 fi
 
