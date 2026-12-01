@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Copy the production MinIO buckets into the S3 buckets made by setup-s3.
+# Run on the EC2 host, from the repository root, before the first lean deploy
+# and after setup-s3 attached the instance role. Safe to re-run: aws s3 sync
+# copies only objects that are missing or changed.
+#
+# Usage: infra/aws/migrate-minio-to-s3 BUCKET_PREFIX
+#
+# The old stack's MinIO container and its minio-data volume must still exist.
+# Its image can no longer be pulled from Docker Hub, so this script starts a
+# MinIO container only from the image already cached on the host.
+set -euo pipefail
+
+prefix="${1:?usage: infra/aws/migrate-minio-to-s3 BUCKET_PREFIX}"
+region="${AWS_REGION:-ap-southeast-1}"
+minio_image="minio/minio:RELEASE.2025-09-07T16-13-09Z"
+volume="$(docker volume ls --format '{{.Name}}' | grep -E '(^|_)minio-data$' | head -n 1)"
+network="nano-minio-migration"
+buckets=(sources research-workspaces agent-replay-staging agent-replay)
+
+if [ -z "$volume" ]; then
+  echo "no minio-data volume on this host; nothing to migrate" >&2
+  exit 1
+fi
+docker image inspect "$minio_image" >/dev/null
+
+cleanup() {
+  docker rm -f nano-minio-migration-source >/dev/null 2>&1 || true
+  docker network rm "$network" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+cleanup
+docker network create "$network" >/dev/null
+docker run -d --name nano-minio-migration-source --network "$network" \
+  -e MINIO_ROOT_USER=nano -e MINIO_ROOT_PASSWORD=nano-password \
+  -v "$volume:/data:ro" "$minio_image" server /data >/dev/null
+
+minio_cli() {
+  docker run --rm --network "$network" "$@"
+}
+read_minio() {
+  minio_cli -e AWS_ACCESS_KEY_ID=nano -e AWS_SECRET_ACCESS_KEY=nano-password -e AWS_DEFAULT_REGION=us-east-1 \
+    "${mounts[@]}" amazon/aws-cli:2.40.0 --endpoint-url http://nano-minio-migration-source:9000 "$@"
+}
+mounts=()
+for _ in $(seq 1 30); do
+  read_minio s3 ls >/dev/null 2>&1 && break
+  sleep 2
+done
+read_minio s3 ls >/dev/null
+
+# Read from MinIO with its static keys, then write to S3 with the instance
+# role; one aws-cli container cannot use both, so objects pass through a
+# host directory.
+staging="$(mktemp -d)"
+trap 'cleanup; rm -rf "$staging"' EXIT
+for name in "${buckets[@]}"; do
+  source_bucket="nano-$name"
+  mkdir -p "$staging/$name"
+  mounts=(-v "$staging/$name:/out")
+  read_minio s3 sync "s3://$source_bucket" /out --only-show-errors
+  # Skip any static keys configured on the host (they serve ECR pulls) so the
+  # write uses the instance role that setup-s3 granted on these buckets.
+  env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN -u AWS_PROFILE \
+    AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_CONFIG_FILE=/dev/null \
+    aws s3 sync "$staging/$name" "s3://$prefix-$name" --region "$region" --only-show-errors
+  echo "$source_bucket -> s3://$prefix-$name: $(find "$staging/$name" -type f | wc -l | tr -d ' ') objects"
+done
