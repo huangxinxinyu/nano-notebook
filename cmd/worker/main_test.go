@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/huangxinxinyu/nano-notebook/internal/agentcatalog"
 	"github.com/huangxinxinyu/nano-notebook/internal/models"
 	"github.com/huangxinxinyu/nano-notebook/internal/retrieval"
 	"github.com/huangxinxinyu/nano-notebook/internal/sourceadmission"
@@ -361,5 +362,22 @@ func TestRetryUntilReadyReturnsLastErrorAfterDeadline(t *testing.T) {
 	err := retryUntilReady(ctx, "test check", func() error { return wantErr })
 	if !errors.Is(err, wantErr) && !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestModelCallLabelsCoverReleasePinnedModels(t *testing.T) {
+	catalog, err := agentcatalog.LoadEmbedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	labels := modelCallLabels(catalog, workerConfig{LeaderModel: "aliyun/qwen-plus", ResearchModel: "aliyun/qwen-plus", SourceVisionModel: "gemini/gemini-2.5-flash"})
+	want := map[string]bool{}
+	for _, label := range labels {
+		want[label] = true
+	}
+	for _, model := range []string{"aliyun/qwen-plus", "aliyun/deepseek-v4-pro", "aliyun/deepseek-v4-flash", "gemini/gemini-2.5-flash"} {
+		if !want[model] {
+			t.Fatalf("model call labels %v miss %s", labels, model)
+		}
 	}
 }

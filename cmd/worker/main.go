@@ -309,7 +309,7 @@ func main() {
 
 	metricsRegistry := metrics.NewRegistry()
 	metricsCatalog := metrics.NewCatalog(metricsRegistry)
-	taskMetrics := agent.NewTaskMetricsRecorder(metricsCatalog, config.LeaderModel, config.ResearchModel, config.SourceVisionModel, config.SourceTranscriptionModel)
+	taskMetrics := agent.NewTaskMetricsRecorder(metricsCatalog, modelCallLabels(definitionCatalog, config)...)
 	metricsAddr := env("NANO_WORKER_METRICS_ADDR", "0.0.0.0:9092")
 	metricsServer := metrics.NewAdminServer(metricsAddr, metricsRegistry)
 	go func() {
@@ -889,6 +889,17 @@ func main() {
 		slog.Warn("Agent Trace Kafka flush incomplete; buffered records may be lost on process exit", "error", err)
 	}
 	slog.Info("worker stopped")
+}
+
+// modelCallLabels is the "model" label allowlist for model call metrics.
+// Agent runs call the provider model their pinned Model Policy names, which
+// need not match NANO_CHAT_MODEL, so every catalog policy model is included.
+func modelCallLabels(catalog agentcatalog.Catalog, config workerConfig) []string {
+	labels := []string{config.LeaderModel, config.ResearchModel, config.SourceVisionModel, config.SourceTranscriptionModel}
+	for _, policy := range catalog.ModelPolicies() {
+		labels = append(labels, policy.ProviderModel)
+	}
+	return labels
 }
 
 func prepareRetrievalAuthority(ctx context.Context, authority retrievalAuthority, config workerConfig) (retrieval.IndexVersion, bool, error) {
