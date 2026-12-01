@@ -5,15 +5,76 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# Each run is measured from the last successful one, so runs must not overlap.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read
+
 jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-24.04-arm
+    outputs:
+      base: ${{ steps.base.outputs.base }}
+      services: ${{ steps.plan.outputs.services }}
+      full_deploy: ${{ steps.plan.outputs.full_deploy }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      # Production runs the head of the last successful Deploy, so everything
+      # since then (including commits whose Deploy failed) is still undeployed.
+      # A manual dispatch redeploys everything.
+      - id: base
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base=""
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            base="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow deploy.yml \
+              --branch main --status success --limit 1 --json headSha --jq '.[0].headSha // ""')"
+          fi
+          echo "base=$base" | tee -a "$GITHUB_OUTPUT"
+
+      - id: plan
+        env:
+          BASE: ${{ steps.base.outputs.base }}
+        run: scripts/ci-changes "$BASE" "$GITHUB_SHA" | tee -a "$GITHUB_OUTPUT"
+
+  ci:
+    name: CI
+    needs: plan
+    uses: ./.github/workflows/ci.yml
+    with:
+      base: ${{ needs.plan.outputs.base }}
+
   deploy:
     name: Deploy to EC2
+    needs: [plan, ci]
+    if: needs.plan.outputs.services != '[]'
     runs-on: ubuntu-24.04-arm
 
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-node@v4
+        if: contains(fromJSON(needs.plan.outputs.services), 'nginx')
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
       - name: Build web frontend
+        if: contains(fromJSON(needs.plan.outputs.services), 'nginx')
         run: |
           cd web
           npm ci
@@ -48,72 +109,74 @@ jobs:
                 --repository-name "$repository" >/dev/null
           done
 
-      - name: Build and push images
+      # Every image gets this commit's tag so the whole stack is addressable by
+      # one IMAGE_TAG. Changed images are rebuilt; unchanged ones reuse the
+      # manifest already deployed at the base commit without a rebuild.
+      - name: Build changed images and retag the rest
+        id: images
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
           IMAGE_TAG: ${{ github.sha }}
+          BASE: ${{ needs.plan.outputs.base }}
+          SERVICES: ${{ needs.plan.outputs.services }}
+          FULL_DEPLOY: ${{ needs.plan.outputs.full_deploy }}
         run: |
-          docker build \
-            -f infra/control-plane/Dockerfile \
-            -t $ECR_REGISTRY/nano-notebook-control-plane:$IMAGE_TAG \
-            -t $ECR_REGISTRY/nano-notebook-control-plane:latest \
-            .
-          docker push $ECR_REGISTRY/nano-notebook-control-plane:$IMAGE_TAG
-          docker push $ECR_REGISTRY/nano-notebook-control-plane:latest
+          set -euo pipefail
+          build() {
+            local image="$ECR_REGISTRY/nano-notebook-$1"
+            docker build -f "infra/$1/Dockerfile" -t "$image:$IMAGE_TAG" -t "$image:latest" .
+            docker push "$image:$IMAGE_TAG"
+            docker push "$image:latest"
+          }
+          retag() {
+            local repository="nano-notebook-$1" manifest media
+            if aws ecr describe-images --repository-name "$repository" \
+              --image-ids imageTag="$IMAGE_TAG" >/dev/null 2>&1; then
+              return 0
+            fi
+            [ -n "$BASE" ] || return 1
+            manifest="$(aws ecr batch-get-image --repository-name "$repository" \
+              --image-ids imageTag="$BASE" --query 'images[0].imageManifest' --output text)"
+            media="$(aws ecr batch-get-image --repository-name "$repository" \
+              --image-ids imageTag="$BASE" --query 'images[0].imageManifestMediaType' --output text)"
+            [ -n "$manifest" ] && [ "$manifest" != None ] || return 1
+            aws ecr put-image --repository-name "$repository" --image-tag "$IMAGE_TAG" \
+              --image-manifest "$manifest" --image-manifest-media-type "$media" >/dev/null
+          }
 
-          docker build \
-            -f infra/worker/Dockerfile \
-            -t $ECR_REGISTRY/nano-notebook-worker:$IMAGE_TAG \
-            -t $ECR_REGISTRY/nano-notebook-worker:latest \
-            .
-          docker push $ECR_REGISTRY/nano-notebook-worker:$IMAGE_TAG
-          docker push $ECR_REGISTRY/nano-notebook-worker:latest
+          # Image names differ from Compose service names in one place.
+          compose_service() {
+            case "$1" in
+              agent-trace-processor) echo agent-trace-processor-clickhouse ;;
+              *) echo "$1" ;;
+            esac
+          }
 
-          docker build \
-            -f infra/collector/Dockerfile \
-            -t $ECR_REGISTRY/nano-notebook-collector:$IMAGE_TAG \
-            -t $ECR_REGISTRY/nano-notebook-collector:latest \
-            .
-          docker push $ECR_REGISTRY/nano-notebook-collector:$IMAGE_TAG
-          docker push $ECR_REGISTRY/nano-notebook-collector:latest
-
-          docker build \
-            -f infra/agent-trace-processor/Dockerfile \
-            -t $ECR_REGISTRY/nano-notebook-agent-trace-processor:$IMAGE_TAG \
-            -t $ECR_REGISTRY/nano-notebook-agent-trace-processor:latest \
-            .
-          docker push $ECR_REGISTRY/nano-notebook-agent-trace-processor:$IMAGE_TAG
-          docker push $ECR_REGISTRY/nano-notebook-agent-trace-processor:latest
-
-          docker build \
-            -f infra/document-renderer/Dockerfile \
-            -t $ECR_REGISTRY/nano-notebook-document-renderer:$IMAGE_TAG \
-            -t $ECR_REGISTRY/nano-notebook-document-renderer:latest \
-            .
-          docker push $ECR_REGISTRY/nano-notebook-document-renderer:$IMAGE_TAG
-          docker push $ECR_REGISTRY/nano-notebook-document-renderer:latest
-
-          docker build \
-            -f infra/web-reader/Dockerfile \
-            -t $ECR_REGISTRY/nano-notebook-web-reader:$IMAGE_TAG \
-            -t $ECR_REGISTRY/nano-notebook-web-reader:latest \
-            .
-          docker push $ECR_REGISTRY/nano-notebook-web-reader:$IMAGE_TAG
-          docker push $ECR_REGISTRY/nano-notebook-web-reader:latest
-
-          docker build \
-            -f infra/nginx/Dockerfile \
-            -t $ECR_REGISTRY/nano-notebook-nginx:$IMAGE_TAG \
-            -t $ECR_REGISTRY/nano-notebook-nginx:latest \
-            .
-          docker push $ECR_REGISTRY/nano-notebook-nginx:$IMAGE_TAG
-          docker push $ECR_REGISTRY/nano-notebook-nginx:latest
+          restart=()
+          for service in control-plane worker collector agent-trace-processor document-renderer web-reader nginx; do
+            if jq -e --arg s "$service" 'index($s) != null' <<<"$SERVICES" >/dev/null; then
+              build "$service"
+              restart+=("$(compose_service "$service")")
+            elif retag "$service"; then
+              echo "reused $service from $BASE"
+            else
+              echo "no $service image at $BASE; rebuilding"
+              build "$service"
+              restart+=("$(compose_service "$service")")
+            fi
+          done
+          if [ "$FULL_DEPLOY" = true ]; then
+            echo "restart=" >>"$GITHUB_OUTPUT"
+          else
+            echo "restart=${restart[*]}" >>"$GITHUB_OUTPUT"
+          fi
 
       - name: Deploy to EC2
         uses: appleboy/ssh-action@v1
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
           IMAGE_TAG: ${{ github.sha }}
+          RESTART_SERVICES: ${{ steps.images.outputs.restart }}
           DEPLOY_AWS_REGION: ${{ secrets.AWS_REGION }}
           NANO_PUBLIC_HOST: ${{ secrets.EC2_HOST }}
           NANO_GRAFANA_ADMIN_USER: ${{ secrets.NANO_GRAFANA_ADMIN_USER }}
@@ -122,7 +185,7 @@ jobs:
           host: ${{ secrets.EC2_HOST }}
           username: ubuntu
           key: ${{ secrets.EC2_SSH_KEY }}
-          envs: ECR_REGISTRY,IMAGE_TAG,DEPLOY_AWS_REGION,NANO_PUBLIC_HOST,NANO_GRAFANA_ADMIN_USER,NANO_GRAFANA_ADMIN_PASSWORD
+          envs: ECR_REGISTRY,IMAGE_TAG,RESTART_SERVICES,DEPLOY_AWS_REGION,NANO_PUBLIC_HOST,NANO_GRAFANA_ADMIN_USER,NANO_GRAFANA_ADMIN_PASSWORD
           script: |
             set -euo pipefail
             cd /home/ubuntu/nano-notebook
@@ -154,8 +217,17 @@ jobs:
               | docker login --username AWS --password-stdin "$ECR_REGISTRY"
 
             docker compose --env-file "$compose_env" -f infra/compose/compose.prod.yaml config --quiet
-            docker compose --env-file "$compose_env" -f infra/compose/compose.prod.yaml pull
-            if ! docker compose --env-file "$compose_env" -f infra/compose/compose.prod.yaml up -d --remove-orphans --wait --wait-timeout 300; then
+            # An empty RESTART_SERVICES recreates the whole stack; otherwise only
+            # the rebuilt services are pulled and recreated, leaving the rest running.
+            if [ -z "${RESTART_SERVICES:-}" ]; then
+              up_args="--remove-orphans"
+              targets=""
+            else
+              up_args="--no-deps"
+              targets="$RESTART_SERVICES"
+            fi
+            docker compose --env-file "$compose_env" -f infra/compose/compose.prod.yaml pull $targets
+            if ! docker compose --env-file "$compose_env" -f infra/compose/compose.prod.yaml up -d $up_args --wait --wait-timeout 300 $targets; then
               docker compose --env-file "$compose_env" -f infra/compose/compose.prod.yaml ps || true
               docker compose --env-file "$compose_env" -f infra/compose/compose.prod.yaml logs --no-color --tail=200 control-plane || true
               exit 1
