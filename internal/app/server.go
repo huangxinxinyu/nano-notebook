@@ -103,7 +103,7 @@ func NewServer(cfg Config, db *DB) *Server {
 		panic("Agent release is required")
 	}
 	if cfg.DefaultModel == "" {
-		cfg.DefaultModel = "aliyun/qwen-plus"
+		cfg.DefaultModel = agent.DefaultModel
 	}
 	cfg.AgentRun = normalizedRunConfig(cfg.AgentRun)
 	if cfg.AgentConfiguration.ID == "" {

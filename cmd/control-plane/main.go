@@ -246,8 +246,8 @@ func loadControlPlaneConfig() (controlPlaneConfig, error) {
 		TraceKafkaClientID:  env("NANO_AGENT_TRACE_KAFKA_CLIENT_ID", "nano-control-plane-agent-trace"),
 		ReplayKeyID:         env("NANO_REPLAY_KEY_ID", "nano-local-replay-key-v1"), ReplayKEK: replayKEK,
 		CookieSecure: os.Getenv("NANO_COOKIE_SECURE") == "true", Version: env("NANO_VERSION", "dev"),
-		DefaultModel:         env("NANO_CHAT_MODEL", "aliyun/qwen-plus"),
-		ResearchModel:        env("NANO_RESEARCH_MODEL", env("NANO_CHAT_MODEL", "aliyun/qwen-plus")),
+		DefaultModel:         env("NANO_CHAT_MODEL", agent.DefaultModel),
+		ResearchModel:        env("NANO_RESEARCH_MODEL", env("NANO_CHAT_MODEL", agent.DefaultModel)),
 		AgentConfigurationID: env("NANO_AGENT_CONFIGURATION_ID", "nano-interactive-v1"),
 		AgentRelease:         agentRelease,
 		SourceS3: objectstore.S3Config{
