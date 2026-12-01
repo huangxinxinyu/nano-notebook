@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/huangxinxinyu/nano-notebook/internal/agent"
+	"github.com/huangxinxinyu/nano-notebook/internal/jobs"
 	"github.com/huangxinxinyu/nano-notebook/internal/models"
 	"github.com/huangxinxinyu/nano-notebook/internal/promptcatalog"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -188,7 +189,13 @@ func TestResearchV10ThresholdCompactionPersistsTwoLayersWithoutChangingCheckpoin
 	prefix := agent.CheckpointPrefix{}
 	inputPadding := strings.Repeat("i", 64_000)
 	resultPadding := strings.Repeat("r", 64_000)
+	// Seeding 45 large decisions can outlast the 30-second lease on a slow
+	// runner; heartbeat like a live worker so lease-guarded reads still match.
+	queue := jobs.NewQueue(api.db.Pool())
 	for decision := 2; decision <= 46; decision++ {
+		if renewed, err := queue.Heartbeat(ctx, claimed.ID, claimed.LeaseToken, jobs.DefaultLeaseDuration); err != nil || !renewed {
+			t.Fatalf("heartbeat renewed=%v err=%v", renewed, err)
+		}
 		proposal, err := agent.NewProposalCheckpoint(decision, models.ActionProposalBatch{Actions: []models.ActionProposal{{
 			Name: "web_search", Input: json.RawMessage(fmt.Sprintf(`{"queries":["decision-%d-%s"]}`, decision, inputPadding)),
 		}}})
@@ -213,6 +220,9 @@ func TestResearchV10ThresholdCompactionPersistsTwoLayersWithoutChangingCheckpoin
 		}
 	}
 	checkpointPayloads := researchCheckpointPayloadSnapshot(t, api.db.Pool(), claimed.RunID)
+	if renewed, err := queue.Heartbeat(ctx, claimed.ID, claimed.LeaseToken, jobs.DefaultLeaseDuration); err != nil || !renewed {
+		t.Fatalf("heartbeat renewed=%v err=%v", renewed, err)
+	}
 	model := &researchCompactionModel{}
 	request, err := runtime.PrepareDecisionRequest(ctx, execution, prefix, nil, model, "")
 	if err != nil {
