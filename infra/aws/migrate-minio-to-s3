@@ -37,7 +37,7 @@ docker run -d --name nano-minio-migration-source --network "$network" \
 
 # Run as this user so the copies land owned by it and the cleanup can remove them.
 minio_cli() {
-  docker run --rm --user "$(id -u):$(id -g)" --network "$network" "$@"
+  docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp --network "$network" "$@"
 }
 read_minio() {
   minio_cli -e AWS_ACCESS_KEY_ID=nano -e AWS_SECRET_ACCESS_KEY=nano-password -e AWS_DEFAULT_REGION=us-east-1 \
