@@ -206,23 +206,19 @@ func TestProductionTraceTopologyUsesKafkaAndClickHouse(t *testing.T) {
 		if _, found := service.Environment["NANO_AGENT_TRACE_TRANSPORT"]; found {
 			t.Fatalf("%s still exposes Trace transport selection", name)
 		}
-		if service.Environment["NANO_AGENT_TRACE_KAFKA_BROKERS"] != "kafka-1:19092,kafka-2:19092,kafka-3:19092" {
+		if service.Environment["NANO_AGENT_TRACE_KAFKA_BROKERS"] != "kafka-1:19092" {
 			t.Fatalf("%s is not a Kafka Trace producer: %#v", name, service.Environment)
 		}
 	}
-	for _, name := range []string{"kafka-1", "kafka-2", "kafka-3"} {
-		broker, ok := file.Services[name]
-		if !ok || broker.Environment["KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR"] != "3" ||
-			broker.Environment["KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR"] != "3" {
-			t.Fatalf("production broker %s is not RF=3: %#v", name, broker)
-		}
+	broker, ok := file.Services["kafka-1"]
+	if !ok || broker.Environment["KAFKA_CONTROLLER_QUORUM_VOTERS"] != "1@kafka-1:9093" ||
+		broker.Environment["KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR"] != "1" ||
+		broker.Environment["KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR"] != "1" {
+		t.Fatalf("lean production broker is not a single-voter RF=1 broker: %#v", broker)
 	}
 	init := file.Services["kafka-init"]
-	if init.Environment["NANO_KAFKA_REPLICATION_FACTOR"] != "3" {
-		t.Fatalf("production topic replication factor = %q", init.Environment["NANO_KAFKA_REPLICATION_FACTOR"])
-	}
-	if init.Environment["NANO_KAFKA_MIN_INSYNC_REPLICAS"] != "2" {
-		t.Fatalf("production topic min ISR = %q", init.Environment["NANO_KAFKA_MIN_INSYNC_REPLICAS"])
+	if init.Environment["NANO_KAFKA_REPLICATION_FACTOR"] != "1" || init.Environment["NANO_KAFKA_MIN_INSYNC_REPLICAS"] != "1" {
+		t.Fatalf("lean production topic RF/min ISR = %q/%q", init.Environment["NANO_KAFKA_REPLICATION_FACTOR"], init.Environment["NANO_KAFKA_MIN_INSYNC_REPLICAS"])
 	}
 	processor, ok := file.Services["agent-trace-processor-clickhouse"]
 	if !ok ||
@@ -347,4 +343,72 @@ func TestProductionBifrostMountsInternationalConfig(t *testing.T) {
 	if !contains(bifrost.Volumes, "../bifrost/config.prod.json:/app/data/config.json:ro") {
 		t.Fatalf("production Bifrost does not mount config.prod.json: %v", bifrost.Volumes)
 	}
+}
+
+func TestLeanProductionUsesAWSS3WithoutTraceOrMetricsUI(t *testing.T) {
+	file := readComposeFile(t, "compose.prod.yaml")
+	for _, name := range []string{"kafka-2", "kafka-3", "object-store", "object-store-init", "jaeger", "prometheus", "grafana"} {
+		if _, ok := file.Services[name]; ok {
+			t.Errorf("lean production stack still runs %s", name)
+		}
+	}
+	for _, name := range []string{"control-plane", "worker", "collector", "agent-trace-processor-clickhouse"} {
+		env := file.Services[name].Environment
+		if env["NANO_S3_CREDENTIALS"] != "aws" {
+			t.Errorf("%s does not sign S3 requests with the instance role: %q", name, env["NANO_S3_CREDENTIALS"])
+		}
+		for key, value := range env {
+			if strings.HasSuffix(key, "_S3_ACCESS_KEY_ID") || strings.HasSuffix(key, "_S3_SECRET_ACCESS_KEY") {
+				t.Errorf("%s sets static S3 key %s", name, key)
+			}
+			if strings.HasSuffix(key, "_S3_ENDPOINT") && value != "s3.${NANO_AWS_REGION}.amazonaws.com" {
+				t.Errorf("%s %s = %q, want the regional AWS endpoint", name, key, value)
+			}
+			if strings.HasSuffix(key, "_S3_USE_TLS") && value != "true" {
+				t.Errorf("%s %s = %q, want TLS", name, key, value)
+			}
+		}
+		if _, ok := file.Services[name].DependsOn["object-store-init"]; ok {
+			t.Errorf("%s waits for a store the lean stack does not run", name)
+		}
+	}
+	for _, name := range []string{"control-plane", "worker", "collector"} {
+		if got := file.Services[name].Environment["OTEL_TRACES_EXPORTER"]; got != "none" {
+			t.Errorf("%s OTEL_TRACES_EXPORTER = %q, want none without Jaeger", name, got)
+		}
+	}
+}
+
+func TestFullProductionOverlayRestoresQuorumAndSelfHostedServices(t *testing.T) {
+	file := readComposeFile(t, "compose.prod.full.yaml")
+	for _, name := range []string{"kafka-2", "kafka-3", "object-store", "object-store-init", "jaeger", "prometheus", "grafana"} {
+		if _, ok := file.Services[name]; !ok {
+			t.Errorf("full overlay does not add %s", name)
+		}
+	}
+	for _, name := range []string{"control-plane", "worker"} {
+		if got := file.Services[name].Environment["NANO_AGENT_TRACE_KAFKA_BROKERS"]; got != "kafka-1:19092,kafka-2:19092,kafka-3:19092" {
+			t.Errorf("full %s brokers = %q", name, got)
+		}
+	}
+	init := file.Services["kafka-init"]
+	if init.Environment["NANO_KAFKA_REPLICATION_FACTOR"] != "3" || init.Environment["NANO_KAFKA_MIN_INSYNC_REPLICAS"] != "2" {
+		t.Errorf("full topic RF/min ISR = %q/%q", init.Environment["NANO_KAFKA_REPLICATION_FACTOR"], init.Environment["NANO_KAFKA_MIN_INSYNC_REPLICAS"])
+	}
+	if !contains(file.Services["kafka-1"].Volumes, "kafka-1-data:/var/lib/kafka/data") {
+		t.Errorf("full kafka-1 does not reuse the quorum volume: %v", file.Services["kafka-1"].Volumes)
+	}
+}
+
+func readComposeFile(t *testing.T, path string) composeFile {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file composeFile
+	if err := yaml.Unmarshal(data, &file); err != nil {
+		t.Fatalf("parse %s: %v", path, err)
+	}
+	return file
 }

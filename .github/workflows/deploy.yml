@@ -181,11 +181,12 @@ jobs:
           NANO_PUBLIC_HOST: ${{ secrets.EC2_HOST }}
           NANO_GRAFANA_ADMIN_USER: ${{ secrets.NANO_GRAFANA_ADMIN_USER }}
           NANO_GRAFANA_ADMIN_PASSWORD: ${{ secrets.NANO_GRAFANA_ADMIN_PASSWORD }}
+          NANO_S3_BUCKET_PREFIX: ${{ vars.NANO_S3_BUCKET_PREFIX }}
         with:
           host: ${{ secrets.EC2_HOST }}
           username: ubuntu
           key: ${{ secrets.EC2_SSH_KEY }}
-          envs: ECR_REGISTRY,IMAGE_TAG,RESTART_SERVICES,DEPLOY_AWS_REGION,NANO_PUBLIC_HOST,NANO_GRAFANA_ADMIN_USER,NANO_GRAFANA_ADMIN_PASSWORD
+          envs: ECR_REGISTRY,IMAGE_TAG,RESTART_SERVICES,DEPLOY_AWS_REGION,NANO_PUBLIC_HOST,NANO_GRAFANA_ADMIN_USER,NANO_GRAFANA_ADMIN_PASSWORD,NANO_S3_BUCKET_PREFIX
           script: |
             set -euo pipefail
             cd /home/ubuntu/nano-notebook
@@ -212,6 +213,9 @@ jobs:
             set_env_value NANO_PUBLIC_HOST "$NANO_PUBLIC_HOST"
             set_env_value NANO_GRAFANA_ADMIN_USER "$NANO_GRAFANA_ADMIN_USER"
             set_env_value NANO_GRAFANA_ADMIN_PASSWORD "$NANO_GRAFANA_ADMIN_PASSWORD"
+            # The lean stack stores objects in S3 buckets made by infra/aws/setup-s3.
+            set_env_value NANO_AWS_REGION "$DEPLOY_AWS_REGION"
+            set_env_value NANO_S3_BUCKET_PREFIX "$NANO_S3_BUCKET_PREFIX"
 
             aws ecr get-login-password --region "$DEPLOY_AWS_REGION" \
               | docker login --username AWS --password-stdin "$ECR_REGISTRY"

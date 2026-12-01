@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Provision the AWS side of the lean production stack. Safe to re-run.
+#
+# Usage: infra/aws/setup-s3 [BUCKET_PREFIX]
+#
+# Creates the four application buckets, lets browsers POST presigned uploads
+# into the Source bucket, and gives the production EC2 instance a role that
+# can read and write only those buckets. Run it with an administrator profile;
+# the deploy credentials cannot manage S3 or IAM.
+set -euo pipefail
+
+region="${AWS_REGION:-ap-southeast-1}"
+instance_id="${NANO_EC2_INSTANCE_ID:-i-0d40c029318077543}"
+role="nano-notebook-ec2"
+account="$(aws sts get-caller-identity --query Account --output text)"
+prefix="${1:-nano-notebook-$account}"
+buckets=(sources research-workspaces agent-replay-staging agent-replay)
+
+for name in "${buckets[@]}"; do
+  bucket="$prefix-$name"
+  if ! aws s3api head-bucket --bucket "$bucket" 2>/dev/null; then
+    aws s3api create-bucket --bucket "$bucket" --region "$region" \
+      --create-bucket-configuration LocationConstraint="$region" >/dev/null
+    echo "created s3://$bucket"
+  fi
+  aws s3api put-public-access-block --bucket "$bucket" --public-access-block-configuration \
+    BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+done
+
+# Browsers upload Sources with a presigned POST policy; the policy signature,
+# not the origin, is what authorizes the write. The public IP changes on every
+# start, so the origin cannot be pinned.
+aws s3api put-bucket-cors --bucket "$prefix-sources" --cors-configuration '{
+  "CORSRules": [{
+    "AllowedMethods": ["POST"],
+    "AllowedOrigins": ["*"],
+    "AllowedHeaders": ["*"],
+    "ExposeHeaders": ["ETag", "Location"],
+    "MaxAgeSeconds": 3600
+  }]
+}'
+
+resources=""
+for name in "${buckets[@]}"; do
+  resources+="\"arn:aws:s3:::$prefix-$name\",\"arn:aws:s3:::$prefix-$name/*\","
+done
+policy="$(cat <<EOF
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": ["s3:ListBucket", "s3:GetBucketLocation", "s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+    "Resource": [${resources%,}]
+  }]
+}
+EOF
+)"
+
+if ! aws iam get-role --role-name "$role" >/dev/null 2>&1; then
+  aws iam create-role --role-name "$role" --assume-role-policy-document '{
+    "Version": "2012-10-17",
+    "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]
+  }' >/dev/null
+  echo "created role $role"
+fi
+aws iam put-role-policy --role-name "$role" --policy-name nano-notebook-s3 --policy-document "$policy"
+
+if ! aws iam get-instance-profile --instance-profile-name "$role" >/dev/null 2>&1; then
+  aws iam create-instance-profile --instance-profile-name "$role" >/dev/null
+  aws iam add-role-to-instance-profile --instance-profile-name "$role" --role-name "$role"
+  echo "created instance profile $role"
+fi
+
+current="$(aws ec2 describe-iam-instance-profile-associations --region "$region" \
+  --filters Name=instance-id,Values="$instance_id" \
+  --query 'IamInstanceProfileAssociations[0].IamInstanceProfile.Arn' --output text)"
+if [[ "$current" != *":instance-profile/$role" ]]; then
+  if [ "$current" != None ]; then
+    echo "instance $instance_id already has $current; replace it manually" >&2
+    exit 1
+  fi
+  # A freshly created profile can take a few seconds to become attachable.
+  for _ in $(seq 1 10); do
+    aws ec2 associate-iam-instance-profile --region "$region" --instance-id "$instance_id" \
+      --iam-instance-profile Name="$role" >/dev/null 2>&1 && break
+    sleep 3
+  done
+  echo "attached $role to $instance_id"
+fi
+
+# Containers reach the metadata service through the Docker bridge, one hop
+# further than the host, so IMDSv2 tokens need a hop limit of 2.
+aws ec2 modify-instance-metadata-options --region "$region" --instance-id "$instance_id" \
+  --http-endpoint enabled --http-put-response-hop-limit 2 >/dev/null
+
+echo
+echo "Done. Point Deploy at these buckets with:"
+echo "  gh variable set NANO_S3_BUCKET_PREFIX --body $prefix"
