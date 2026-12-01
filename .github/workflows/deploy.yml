@@ -220,14 +220,17 @@ jobs:
             # An empty RESTART_SERVICES recreates the whole stack; otherwise only
             # the rebuilt services are pulled and recreated, leaving the rest running.
             if [ -z "${RESTART_SERVICES:-}" ]; then
-              up_args="--remove-orphans"
-              targets=""
+              docker compose --env-file "$compose_env" -f infra/compose/compose.prod.yaml pull
+              reconcile() {
+                docker compose --env-file "$compose_env" -f infra/compose/compose.prod.yaml up -d --remove-orphans --wait --wait-timeout 300
+              }
             else
-              up_args="--no-deps"
-              targets="$RESTART_SERVICES"
+              docker compose --env-file "$compose_env" -f infra/compose/compose.prod.yaml pull $RESTART_SERVICES
+              reconcile() {
+                docker compose --env-file "$compose_env" -f infra/compose/compose.prod.yaml up -d --no-deps --wait --wait-timeout 300 $RESTART_SERVICES
+              }
             fi
-            docker compose --env-file "$compose_env" -f infra/compose/compose.prod.yaml pull $targets
-            if ! docker compose --env-file "$compose_env" -f infra/compose/compose.prod.yaml up -d $up_args --wait --wait-timeout 300 $targets; then
+            if ! reconcile; then
               docker compose --env-file "$compose_env" -f infra/compose/compose.prod.yaml ps || true
               docker compose --env-file "$compose_env" -f infra/compose/compose.prod.yaml logs --no-color --tail=200 control-plane || true
               exit 1
