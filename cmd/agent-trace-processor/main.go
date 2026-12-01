@@ -115,6 +115,21 @@ func loadConfig(getenv func(string) string) (config, error) {
 	if err != nil {
 		return config{}, err
 	}
+	parseBool := func(key string) (bool, error) {
+		parsed, err := strconv.ParseBool(value(key, "false"))
+		if err != nil {
+			return false, fmt.Errorf("parse %s: %w", key, err)
+		}
+		return parsed, nil
+	}
+	stagingUseTLS, err := parseBool("NANO_REPLAY_STAGING_S3_USE_TLS")
+	if err != nil {
+		return config{}, err
+	}
+	replayUseTLS, err := parseBool("NANO_REPLAY_S3_USE_TLS")
+	if err != nil {
+		return config{}, err
+	}
 	parsed := config{
 		ClickHouseAddr:     strings.Split(value("NANO_CLICKHOUSE_ADDR", ""), ","),
 		ClickHouseDatabase: value("NANO_CLICKHOUSE_DATABASE", "nano_observability"),
@@ -134,12 +149,12 @@ func loadConfig(getenv func(string) string) (config, error) {
 		ReplayStagingS3: objectstore.S3Config{
 			Endpoint: value("NANO_REPLAY_STAGING_S3_ENDPOINT", ""), AccessKeyID: value("NANO_REPLAY_STAGING_S3_ACCESS_KEY_ID", ""),
 			SecretAccessKey: value("NANO_REPLAY_STAGING_S3_SECRET_ACCESS_KEY", ""), Bucket: value("NANO_REPLAY_STAGING_S3_BUCKET", ""),
-			Region: value("NANO_REPLAY_STAGING_S3_REGION", "us-east-1"), Credentials: value("NANO_S3_CREDENTIALS", objectstore.CredentialsStatic),
+			Region: value("NANO_REPLAY_STAGING_S3_REGION", "us-east-1"), UseTLS: stagingUseTLS, Credentials: value("NANO_S3_CREDENTIALS", objectstore.CredentialsStatic),
 		},
 		ReplayS3: objectstore.S3Config{
 			Endpoint: value("NANO_REPLAY_S3_ENDPOINT", ""), AccessKeyID: value("NANO_REPLAY_S3_ACCESS_KEY_ID", ""),
 			SecretAccessKey: value("NANO_REPLAY_S3_SECRET_ACCESS_KEY", ""), Bucket: value("NANO_REPLAY_S3_BUCKET", ""),
-			Region: value("NANO_REPLAY_S3_REGION", "us-east-1"), Credentials: value("NANO_S3_CREDENTIALS", objectstore.CredentialsStatic),
+			Region: value("NANO_REPLAY_S3_REGION", "us-east-1"), UseTLS: replayUseTLS, Credentials: value("NANO_S3_CREDENTIALS", objectstore.CredentialsStatic),
 		},
 		MetricsAddr: value("NANO_AGENT_TRACE_PROCESSOR_METRICS_ADDR", "0.0.0.0:9096"),
 	}

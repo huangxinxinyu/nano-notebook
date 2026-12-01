@@ -59,3 +59,32 @@ func TestLoadConfigRejectsMissingDurableDependencies(t *testing.T) {
 		t.Fatal("empty Agent Trace Processor configuration was accepted")
 	}
 }
+
+func TestLoadConfigReadsAWSS3ConnectionSettings(t *testing.T) {
+	env := map[string]string{
+		"NANO_CLICKHOUSE_ADDR":            "clickhouse:9000",
+		"NANO_CLICKHOUSE_USER":            "nano-observability",
+		"NANO_CLICKHOUSE_PASSWORD":        "password",
+		"NANO_KAFKA_BROKERS":              "kafka:9092",
+		"NANO_S3_CREDENTIALS":             "aws",
+		"NANO_REPLAY_STAGING_S3_ENDPOINT": "s3.ap-southeast-1.amazonaws.com",
+		"NANO_REPLAY_STAGING_S3_BUCKET":   "staging",
+		"NANO_REPLAY_STAGING_S3_USE_TLS":  "true",
+		"NANO_REPLAY_S3_ENDPOINT":         "s3.ap-southeast-1.amazonaws.com",
+		"NANO_REPLAY_S3_BUCKET":           "replay",
+		"NANO_REPLAY_S3_USE_TLS":          "true",
+	}
+	config, err := loadConfig(func(key string) string { return env[key] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !config.ReplayStagingS3.UseTLS || !config.ReplayS3.UseTLS ||
+		config.ReplayS3.Credentials != "aws" || config.ReplayStagingS3.Credentials != "aws" {
+		t.Fatalf("replay S3 config = %#v / %#v", config.ReplayStagingS3, config.ReplayS3)
+	}
+
+	env["NANO_REPLAY_S3_USE_TLS"] = "sometimes"
+	if _, err := loadConfig(func(key string) string { return env[key] }); err == nil {
+		t.Fatal("loadConfig accepted an unparseable NANO_REPLAY_S3_USE_TLS")
+	}
+}
