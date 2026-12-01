@@ -12,7 +12,13 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.34.0"
 )
 
+// Start installs an OTLP trace exporter. OTEL_TRACES_EXPORTER=none (the
+// OpenTelemetry convention) leaves the default no-op provider in place for
+// hosts that run without a trace backend.
 func Start(ctx context.Context, serviceName string) (func(context.Context) error, error) {
+	if os.Getenv("OTEL_TRACES_EXPORTER") == "none" {
+		return func(context.Context) error { return nil }, nil
+	}
 	endpoint := os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
 	if endpoint == "" {
 		endpoint = os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")

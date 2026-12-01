@@ -6,10 +6,20 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
+)
+
+// S3 credential sources. CredentialsStatic (the default) signs with the
+// configured key pair. CredentialsAWS resolves the standard AWS chain
+// (environment, shared credentials file, then the EC2 or ECS role) and
+// refreshes role credentials before they expire.
+const (
+	CredentialsStatic = "static"
+	CredentialsAWS    = "aws"
 )
 
 type S3Config struct {
@@ -20,6 +30,33 @@ type S3Config struct {
 	Bucket          string
 	Region          string
 	UseTLS          bool
+	Credentials     string
+}
+
+// Complete reports whether the configuration names everything NewS3Store needs.
+func (c S3Config) Complete() bool {
+	if strings.TrimSpace(c.Endpoint) == "" || strings.TrimSpace(c.Bucket) == "" {
+		return false
+	}
+	switch strings.TrimSpace(c.Credentials) {
+	case "", CredentialsStatic:
+		return strings.TrimSpace(c.AccessKeyID) != "" && strings.TrimSpace(c.SecretAccessKey) != ""
+	case CredentialsAWS:
+		return true
+	default:
+		return false
+	}
+}
+
+func (c S3Config) credentials() *credentials.Credentials {
+	if strings.TrimSpace(c.Credentials) == CredentialsAWS {
+		return credentials.NewChainCredentials([]credentials.Provider{
+			&credentials.EnvAWS{},
+			&credentials.FileAWSCredentials{},
+			&credentials.IAM{Client: &http.Client{Transport: http.DefaultTransport}},
+		})
+	}
+	return credentials.NewStaticV4(c.AccessKeyID, c.SecretAccessKey, c.SessionToken)
 }
 
 type S3Store struct {
@@ -32,14 +69,14 @@ func NewS3Store(config S3Config) (*S3Store, error) {
 	config.AccessKeyID = strings.TrimSpace(config.AccessKeyID)
 	config.SecretAccessKey = strings.TrimSpace(config.SecretAccessKey)
 	config.Bucket = strings.TrimSpace(config.Bucket)
-	if config.Endpoint == "" || config.AccessKeyID == "" || config.SecretAccessKey == "" || config.Bucket == "" {
+	if !config.Complete() {
 		return nil, errors.New("S3 object Store configuration is incomplete")
 	}
 	if strings.Contains(config.Endpoint, "://") {
 		return nil, errors.New("S3 endpoint must not include a URL scheme")
 	}
 	client, err := minio.New(config.Endpoint, &minio.Options{
-		Creds:  credentials.NewStaticV4(config.AccessKeyID, config.SecretAccessKey, config.SessionToken),
+		Creds:  config.credentials(),
 		Secure: config.UseTLS,
 		Region: strings.TrimSpace(config.Region),
 	})

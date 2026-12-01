@@ -20,12 +20,28 @@ func TestDeployWorkflowBuildsEveryRepositoryOwnedProductionImage(t *testing.T) {
 		"nano-notebook-document-renderer":     "infra/document-renderer/Dockerfile",
 		"nano-notebook-web-reader":            "infra/web-reader/Dockerfile",
 	}
+	if !strings.Contains(workflow, `docker build -f "infra/$1/Dockerfile"`) {
+		t.Fatal("deploy workflow does not build images from infra/<service>/Dockerfile")
+	}
+	built := map[string]bool{}
+	for _, line := range strings.Split(workflow, "\n") {
+		if _, list, ok := strings.Cut(line, "for service in "); ok {
+			list, _, _ = strings.Cut(list, ";")
+			for _, service := range strings.Fields(list) {
+				built[service] = true
+			}
+		}
+	}
 	for repository, dockerfile := range required {
 		if !strings.Contains(workflow, repository) {
 			t.Errorf("deploy workflow is missing ECR image %s", repository)
 		}
-		if !strings.Contains(workflow, dockerfile) {
-			t.Errorf("deploy workflow is missing Dockerfile %s", dockerfile)
+		service := strings.TrimPrefix(repository, "nano-notebook-")
+		if !built[service] {
+			t.Errorf("deploy workflow build loop skips %s", service)
+		}
+		if _, err := os.Stat("../../" + dockerfile); err != nil {
+			t.Errorf("Dockerfile %s: %v", dockerfile, err)
 		}
 	}
 }
@@ -42,6 +58,7 @@ func TestDeployWorkflowValidatesBeforeReconcileAndWaitsForHealth(t *testing.T) {
 		`docker compose --env-file "$compose_env" -f infra/compose/compose.prod.yaml config --quiet`,
 		`docker compose --env-file "$compose_env" -f infra/compose/compose.prod.yaml pull`,
 		`docker compose --env-file "$compose_env" -f infra/compose/compose.prod.yaml up -d --remove-orphans --wait`,
+		`docker compose --env-file "$compose_env" -f infra/compose/compose.prod.yaml up -d --no-deps --wait`,
 		"curl --fail --silent --show-error http://127.0.0.1/health/ready",
 		"curl --fail --silent --show-error http://127.0.0.1/version",
 	} {
@@ -79,7 +96,7 @@ func TestDeployWorkflowPersistsGrafanaCredentialsWithoutPrintingThem(t *testing.
 func TestDeployWorkflowCapturesBoundedControlPlaneDiagnosticsOnFailure(t *testing.T) {
 	workflow := readDeploymentFile(t, "../../.github/workflows/deploy.yml")
 	for _, required := range []string{
-		`if ! docker compose --env-file "$compose_env" -f infra/compose/compose.prod.yaml up -d --remove-orphans --wait`,
+		"if ! reconcile; then",
 		`docker compose --env-file "$compose_env" -f infra/compose/compose.prod.yaml ps`,
 		`docker compose --env-file "$compose_env" -f infra/compose/compose.prod.yaml logs --no-color --tail=200 control-plane`,
 	} {
@@ -126,4 +143,22 @@ func readDeploymentFile(t *testing.T, path string) string {
 		t.Fatalf("read %s: %v", path, err)
 	}
 	return string(data)
+}
+
+func TestDeployWorkflowStopsOnlyTheHostItStarted(t *testing.T) {
+	workflow := readDeploymentFile(t, "../../.github/workflows/deploy.yml")
+	for _, required := range []string{
+		`aws ec2 start-instances --instance-ids "$INSTANCE_ID"`,
+		`echo "started=true" >>"$GITHUB_OUTPUT"`,
+		"if: always() && steps.ec2.outputs.started == 'true'",
+		`aws ec2 stop-instances --instance-ids "$INSTANCE_ID"`,
+	} {
+		if !strings.Contains(workflow, required) {
+			t.Errorf("deploy workflow is missing %q", required)
+		}
+	}
+	if strings.Index(workflow, "name: Start EC2") > strings.Index(workflow, "uses: appleboy/ssh-action") ||
+		strings.Index(workflow, "name: Stop EC2") < strings.Index(workflow, "uses: appleboy/ssh-action") {
+		t.Error("deploy workflow does not start the host before SSH and stop it after")
+	}
 }

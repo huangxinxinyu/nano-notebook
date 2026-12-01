@@ -1,0 +1,9 @@
+{
+  "identities": [
+    {
+      "name": "nano",
+      "credentials": [{ "accessKey": "nano", "secretKey": "nano-password" }],
+      "actions": ["Admin", "Read", "List", "Tagging", "Write"]
+    }
+  ]
+}

@@ -8,8 +8,8 @@ export NANO_TEST_DATABASE_URL="${NANO_TEST_DATABASE_URL:-postgres://nano:nano@lo
 export NANO_TEST_S3_ENDPOINT="${NANO_TEST_S3_ENDPOINT:-127.0.0.1:59000}"
 export NANO_TEST_CLICKHOUSE_ADDR="${NANO_TEST_CLICKHOUSE_ADDR:-127.0.0.1:59004}"
 export NANO_TEST_REDIS_URL="${NANO_TEST_REDIS_URL:-redis://:nano-tool-results@127.0.0.1:56379/0}"
-docker compose -f infra/compose/compose.yaml up -d postgres clickhouse minio minio-init tool-result-cache >/dev/null
-docker compose -f infra/compose/compose.yaml wait minio-init >/dev/null
+docker compose -f infra/compose/compose.yaml up -d postgres clickhouse object-store object-store-init tool-result-cache >/dev/null
+docker compose -f infra/compose/compose.yaml wait object-store-init >/dev/null
 
 postgres_ready() {
   docker compose -f infra/compose/compose.yaml exec -T postgres pg_isready -h 127.0.0.1 -p 5432 -U nano -d nano >/dev/null 2>&1

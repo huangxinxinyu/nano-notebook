@@ -1123,6 +1123,7 @@ func loadWorkerConfig() (workerConfig, error) {
 			SecretAccessKey: env("NANO_REPLAY_STAGING_S3_SECRET_ACCESS_KEY", "nano-password"),
 			Bucket:          env("NANO_REPLAY_STAGING_S3_BUCKET", "nano-agent-replay-staging"),
 			Region:          env("NANO_REPLAY_STAGING_S3_REGION", "us-east-1"), UseTLS: replayUseTLS,
+			Credentials: env("NANO_S3_CREDENTIALS", objectstore.CredentialsStatic),
 		},
 		SourceS3: objectstore.S3Config{
 			Endpoint:        env("NANO_SOURCE_S3_ENDPOINT", "127.0.0.1:59000"),
@@ -1130,6 +1131,7 @@ func loadWorkerConfig() (workerConfig, error) {
 			SecretAccessKey: env("NANO_SOURCE_S3_SECRET_ACCESS_KEY", "nano-password"),
 			Bucket:          env("NANO_SOURCE_S3_BUCKET", "nano-sources"),
 			Region:          env("NANO_SOURCE_S3_REGION", "us-east-1"), UseTLS: sourceUseTLS,
+			Credentials: env("NANO_S3_CREDENTIALS", objectstore.CredentialsStatic),
 		},
 		ResearchWorkspaceS3: objectstore.S3Config{
 			Endpoint:        env("NANO_RESEARCH_WORKSPACE_S3_ENDPOINT", "127.0.0.1:59000"),
@@ -1137,6 +1139,7 @@ func loadWorkerConfig() (workerConfig, error) {
 			SecretAccessKey: env("NANO_RESEARCH_WORKSPACE_S3_SECRET_ACCESS_KEY", "nano-password"),
 			Bucket:          env("NANO_RESEARCH_WORKSPACE_S3_BUCKET", "nano-research-workspaces"),
 			Region:          env("NANO_RESEARCH_WORKSPACE_S3_REGION", "us-east-1"), UseTLS: workspaceUseTLS,
+			Credentials: env("NANO_S3_CREDENTIALS", objectstore.CredentialsStatic),
 		},
 		ToolResultRedisURL:  env("NANO_TOOL_RESULT_REDIS_URL", "redis://:nano-tool-results@127.0.0.1:56379/0"),
 		ToolResultKeyPrefix: env("NANO_TOOL_RESULT_REDIS_KEY_PREFIX", "nano:tool-result:v2:"),
@@ -1190,13 +1193,9 @@ func loadWorkerConfig() (workerConfig, error) {
 		strings.TrimSpace(config.LeaderModel) == "" || strings.TrimSpace(config.ResearchModel) == "" || strings.TrimSpace(config.Addr) == "" ||
 		strings.TrimSpace(config.ProducerID) == "" || config.HTTPTimeout <= 0 ||
 		config.PurgeMaxCommands < 1 || config.PurgeLeaseDuration <= 0 || config.PurgePollInterval <= 0 ||
-		config.PurgeBaseBackoff <= 0 || config.PurgeMaxBackoff < config.PurgeBaseBackoff || strings.TrimSpace(config.ReplayStagingS3.Endpoint) == "" ||
-		strings.TrimSpace(config.ReplayStagingS3.AccessKeyID) == "" || strings.TrimSpace(config.ReplayStagingS3.SecretAccessKey) == "" ||
-		strings.TrimSpace(config.ReplayStagingS3.Bucket) == "" || strings.TrimSpace(config.SourceS3.Endpoint) == "" ||
-		strings.TrimSpace(config.SourceS3.AccessKeyID) == "" || strings.TrimSpace(config.SourceS3.SecretAccessKey) == "" ||
-		strings.TrimSpace(config.SourceS3.Bucket) == "" || strings.TrimSpace(config.ResearchWorkspaceS3.Endpoint) == "" ||
-		strings.TrimSpace(config.ResearchWorkspaceS3.AccessKeyID) == "" || strings.TrimSpace(config.ResearchWorkspaceS3.SecretAccessKey) == "" ||
-		strings.TrimSpace(config.ResearchWorkspaceS3.Bucket) == "" || config.SourcePurgeLease <= 0 || config.SourcePurgePoll <= 0 ||
+		config.PurgeBaseBackoff <= 0 || config.PurgeMaxBackoff < config.PurgeBaseBackoff ||
+		!config.ReplayStagingS3.Complete() || !config.SourceS3.Complete() || !config.ResearchWorkspaceS3.Complete() ||
+		config.SourcePurgeLease <= 0 || config.SourcePurgePoll <= 0 ||
 		strings.TrimSpace(config.ToolResultRedisURL) == "" || strings.TrimSpace(config.ToolResultKeyPrefix) == "" ||
 		config.ToolResultCacheTTL != 30*time.Minute || config.ToolResultInlineBytes < 512 || config.ToolResultPageBytes < 512 ||
 		config.ToolResultMaximumBytes < config.ToolResultInlineBytes || config.ToolResultOperationTimeout <= 0 ||

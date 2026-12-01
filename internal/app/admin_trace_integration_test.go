@@ -3,6 +3,7 @@ package app_test
 import (
 	"bytes"
 	"context"
+	"log"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -91,9 +92,15 @@ func TestAdminTraceCapabilitiesGateRoutesAndAuditReplay(t *testing.T) {
 	}
 	grantCapability(t, api, userID, "platform.trace.replay")
 	var replayLogs bytes.Buffer
-	priorLogger := slog.Default()
+	priorLogger, priorLogOutput, priorLogFlags := slog.Default(), log.Writer(), log.Flags()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&replayLogs, nil)))
-	t.Cleanup(func() { slog.SetDefault(priorLogger) })
+	// SetDefault also reroutes the log package, which restoring the slog
+	// default alone does not undo; later tests would log into this buffer.
+	t.Cleanup(func() {
+		slog.SetDefault(priorLogger)
+		log.SetOutput(priorLogOutput)
+		log.SetFlags(priorLogFlags)
+	})
 	replayed := api.getWithCookie(t, replayPath, session)
 	if replayed.Code != http.StatusOK || replayed.Header().Get("Cache-Control") != "no-store" || fake.replayCalls != 1 ||
 		!strings.Contains(replayed.Body.String(), `"content":"hello"`) || strings.Contains(replayed.Body.String(), "Ciphertext") || strings.Contains(replayed.Body.String(), "WrappedKey") {

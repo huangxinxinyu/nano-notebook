@@ -1,0 +1,219 @@
+# Full production stack, layered on the lean compose.prod.yaml:
+#
+#   docker compose -f infra/compose/compose.prod.yaml -f infra/compose/compose.prod.full.yaml up -d
+#
+# Adds a self-hosted S3-compatible store in place of AWS S3, a three-broker
+# Kafka quorum, Jaeger for OTLP traces, and Prometheus with Grafana.
+
+x-trace-export: &trace-export
+  OTEL_TRACES_EXPORTER: otlp
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+
+x-object-store-credentials: &object-store-credentials
+  NANO_S3_CREDENTIALS: static
+
+x-replay-object-store: &replay-object-store
+  NANO_REPLAY_STAGING_S3_ENDPOINT: object-store:9000
+  NANO_REPLAY_STAGING_S3_REGION: us-east-1
+  NANO_REPLAY_STAGING_S3_ACCESS_KEY_ID: nano
+  NANO_REPLAY_STAGING_S3_SECRET_ACCESS_KEY: nano-password
+  NANO_REPLAY_STAGING_S3_BUCKET: nano-agent-replay-staging
+  NANO_REPLAY_STAGING_S3_USE_TLS: "false"
+  NANO_REPLAY_S3_ENDPOINT: object-store:9000
+  NANO_REPLAY_S3_REGION: us-east-1
+  NANO_REPLAY_S3_ACCESS_KEY_ID: nano
+  NANO_REPLAY_S3_SECRET_ACCESS_KEY: nano-password
+  NANO_REPLAY_S3_BUCKET: nano-agent-replay
+  NANO_REPLAY_S3_USE_TLS: "false"
+
+x-kafka-quorum: &kafka-quorum
+  KAFKA_PROCESS_ROLES: broker,controller
+  KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+  KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka-1:9093,2@kafka-2:9093,3@kafka-3:9093
+  KAFKA_LISTENERS: PLAINTEXT://:19092,CONTROLLER://:9093
+  KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+  KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+  CLUSTER_ID: 4L6g3nShT-eMCtK--X86sw
+  KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "3"
+  KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+  KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "2"
+  KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "3"
+  KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: "2"
+  KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: "3"
+  KAFKA_LOG_DIRS: /var/lib/kafka/data
+
+x-kafka-broker: &kafka-broker
+  image: apache/kafka:4.3.1
+  healthcheck:
+    test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server 127.0.0.1:19092 >/dev/null 2>&1"]
+    interval: 5s
+    timeout: 5s
+    retries: 30
+  restart: unless-stopped
+
+services:
+  control-plane:
+    environment:
+      <<: [*trace-export, *object-store-credentials]
+      NANO_AGENT_TRACE_KAFKA_BROKERS: kafka-1:19092,kafka-2:19092,kafka-3:19092
+      # Browsers upload straight to the store, so this endpoint is the public one.
+      NANO_SOURCE_S3_ENDPOINT: ${NANO_PUBLIC_HOST}:9000
+      NANO_SOURCE_S3_REGION: us-east-1
+      NANO_SOURCE_S3_ACCESS_KEY_ID: nano
+      NANO_SOURCE_S3_SECRET_ACCESS_KEY: nano-password
+      NANO_SOURCE_S3_BUCKET: nano-sources
+      NANO_SOURCE_S3_USE_TLS: "false"
+    depends_on:
+      object-store-init:
+        condition: service_completed_successfully
+
+  worker:
+    environment:
+      <<: [*trace-export, *object-store-credentials, *replay-object-store]
+      NANO_AGENT_TRACE_KAFKA_BROKERS: kafka-1:19092,kafka-2:19092,kafka-3:19092
+      NANO_SOURCE_S3_ENDPOINT: object-store:9000
+      NANO_SOURCE_S3_REGION: us-east-1
+      NANO_SOURCE_S3_ACCESS_KEY_ID: nano
+      NANO_SOURCE_S3_SECRET_ACCESS_KEY: nano-password
+      NANO_SOURCE_S3_BUCKET: nano-sources
+      NANO_SOURCE_S3_USE_TLS: "false"
+      NANO_RESEARCH_WORKSPACE_S3_ENDPOINT: object-store:9000
+      NANO_RESEARCH_WORKSPACE_S3_REGION: us-east-1
+      NANO_RESEARCH_WORKSPACE_S3_ACCESS_KEY_ID: nano
+      NANO_RESEARCH_WORKSPACE_S3_SECRET_ACCESS_KEY: nano-password
+      NANO_RESEARCH_WORKSPACE_S3_BUCKET: nano-research-workspaces
+      NANO_RESEARCH_WORKSPACE_S3_USE_TLS: "false"
+    depends_on:
+      object-store-init:
+        condition: service_completed_successfully
+
+  collector:
+    environment:
+      <<: [*trace-export, *object-store-credentials, *replay-object-store]
+    depends_on:
+      object-store-init:
+        condition: service_completed_successfully
+
+  agent-trace-processor-clickhouse:
+    environment:
+      <<: [*object-store-credentials, *replay-object-store]
+      NANO_KAFKA_BROKERS: kafka-1:19092,kafka-2:19092,kafka-3:19092
+    depends_on:
+      object-store-init:
+        condition: service_completed_successfully
+
+  kafka-1:
+    environment:
+      <<: *kafka-quorum
+    volumes:
+      - kafka-1-data:/var/lib/kafka/data
+
+  kafka-2:
+    <<: *kafka-broker
+    hostname: kafka-2
+    environment:
+      <<: *kafka-quorum
+      KAFKA_NODE_ID: "2"
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-2:19092
+    volumes:
+      - kafka-2-data:/var/lib/kafka/data
+
+  kafka-3:
+    <<: *kafka-broker
+    hostname: kafka-3
+    environment:
+      <<: *kafka-quorum
+      KAFKA_NODE_ID: "3"
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-3:19092
+    volumes:
+      - kafka-3-data:/var/lib/kafka/data
+
+  kafka-init:
+    depends_on:
+      kafka-2:
+        condition: service_healthy
+      kafka-3:
+        condition: service_healthy
+    environment:
+      NANO_KAFKA_BOOTSTRAP_SERVER: kafka-1:19092,kafka-2:19092,kafka-3:19092
+      NANO_KAFKA_REPLICATION_FACTOR: "3"
+      NANO_KAFKA_MIN_INSYNC_REPLICAS: "2"
+
+  object-store:
+    image: chrislusf/seaweedfs:4.53
+    command: ["server", "-dir=/data", "-ip.bind=0.0.0.0", "-master.volumeSizeLimitMB=1024", "-s3", "-s3.port=9000", "-s3.config=/etc/seaweedfs/s3.json"]
+    ports:
+      - "9000:9000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9000/healthz >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    volumes:
+      - ../seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro
+      - object-store-data:/data
+    restart: unless-stopped
+
+  object-store-init:
+    image: amazon/aws-cli:2.40.0
+    depends_on:
+      object-store:
+        condition: service_healthy
+    environment:
+      AWS_ACCESS_KEY_ID: nano
+      AWS_SECRET_ACCESS_KEY: nano-password
+      AWS_DEFAULT_REGION: us-east-1
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        for bucket in nano-agent-replay-staging nano-agent-replay nano-sources nano-research-workspaces; do
+          aws --endpoint-url http://object-store:9000 s3api head-bucket --bucket "$$bucket" 2>/dev/null \
+            || aws --endpoint-url http://object-store:9000 s3api create-bucket --bucket "$$bucket"
+        done
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    volumes:
+      - ../observability/prometheus/prometheus.prod.yml:/etc/prometheus/prometheus.yml:ro
+      - ../observability/prometheus/rules:/etc/prometheus/rules:ro
+      - prometheus-data:/prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+    # Operator-only: bound to loopback, not exposed through nginx. Reach it
+    # through an SSH tunnel.
+    ports:
+      - "127.0.0.1:9090:9090"
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.4.0
+    depends_on:
+      prometheus:
+        condition: service_started
+    environment:
+      GF_SECURITY_ADMIN_USER: ${NANO_GRAFANA_ADMIN_USER}
+      GF_SECURITY_ADMIN_PASSWORD: ${NANO_GRAFANA_ADMIN_PASSWORD}
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+    volumes:
+      - ../observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../observability/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3000:3000"
+    restart: unless-stopped
+
+volumes:
+  kafka-1-data:
+  kafka-2-data:
+  kafka-3-data:
+  object-store-data:
+  prometheus-data:
+  grafana-data:

@@ -1,3 +1,10 @@
+# Lean production stack, the one Deploy runs: AWS S3 instead of MinIO, one
+# Kafka broker, and no trace or metrics UI. Layer compose.prod.full.yaml on top
+# for the full stack (MinIO, three brokers, Jaeger, Prometheus, Grafana).
+#
+# .env must set NANO_AWS_REGION and NANO_S3_BUCKET_PREFIX; S3 access comes
+# from the EC2 instance role (see infra/aws/setup-s3).
+
 services:
   nginx:
     image: ${ECR_REGISTRY:-localhost}/nano-notebook-nginx:${IMAGE_TAG:-latest}
@@ -28,21 +35,21 @@ services:
       NANO_WEB_BASE_URL: http://${NANO_PUBLIC_HOST}
       NANO_COLLECTOR_URL: http://collector:8082
       NANO_COLLECTOR_QUERY_TOKEN: nano-prod-collector-query-token
-      NANO_AGENT_TRACE_KAFKA_BROKERS: kafka-1:19092,kafka-2:19092,kafka-3:19092
+      NANO_AGENT_TRACE_KAFKA_BROKERS: kafka-1:19092
       NANO_AGENT_TRACE_KAFKA_TOPIC: nano.observability.agent-trace.v1
       NANO_AGENT_TRACE_KAFKA_CLIENT_ID: nano-control-plane-agent-trace
       NANO_BIFROST_URL: http://bifrost:56666
       NANO_QDRANT_COLLECTION: nano-source-evidence-gemini-2-768-v1
       NANO_QDRANT_DENSE_DIMENSIONS: "768"
       NANO_QDRANT_URL: http://qdrant:6333
-      NANO_SOURCE_S3_ENDPOINT: ${NANO_PUBLIC_HOST}:9000
-      NANO_SOURCE_S3_ACCESS_KEY_ID: nano
-      NANO_SOURCE_S3_SECRET_ACCESS_KEY: nano-password
-      NANO_SOURCE_S3_BUCKET: nano-sources
-      NANO_SOURCE_S3_USE_TLS: "false"
+      NANO_SOURCE_S3_ENDPOINT: s3.${NANO_AWS_REGION}.amazonaws.com
+      NANO_SOURCE_S3_REGION: ${NANO_AWS_REGION}
+      NANO_SOURCE_S3_BUCKET: ${NANO_S3_BUCKET_PREFIX}-sources
+      NANO_SOURCE_S3_USE_TLS: "true"
+      NANO_S3_CREDENTIALS: aws
       NANO_MAIL_SMTP_ADDR: mailpit:1025
       NANO_MAIL_FROM: nano@notebook.local
-      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+      OTEL_TRACES_EXPORTER: none
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/health/ready >/dev/null"]
       interval: 5s
@@ -51,8 +58,6 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      minio-init:
-        condition: service_completed_successfully
       kafka-init:
         condition: service_completed_successfully
       web-reader:
@@ -72,42 +77,39 @@ services:
       NANO_WEB_READER_URL: http://web-reader:8085
       NANO_WEB_READER_SERVICE_TOKEN: nano-prod-reader-token
       NANO_BIFROST_URL: http://bifrost:56666
-      NANO_SOURCE_S3_ENDPOINT: minio:9000
-      NANO_SOURCE_S3_ACCESS_KEY_ID: nano
-      NANO_SOURCE_S3_SECRET_ACCESS_KEY: nano-password
-      NANO_SOURCE_S3_BUCKET: nano-sources
-      NANO_SOURCE_S3_USE_TLS: "false"
-      NANO_RESEARCH_WORKSPACE_S3_ENDPOINT: minio:9000
-      NANO_RESEARCH_WORKSPACE_S3_ACCESS_KEY_ID: nano
-      NANO_RESEARCH_WORKSPACE_S3_SECRET_ACCESS_KEY: nano-password
-      NANO_RESEARCH_WORKSPACE_S3_BUCKET: nano-research-workspaces
-      NANO_RESEARCH_WORKSPACE_S3_USE_TLS: "false"
+      NANO_SOURCE_S3_ENDPOINT: s3.${NANO_AWS_REGION}.amazonaws.com
+      NANO_SOURCE_S3_REGION: ${NANO_AWS_REGION}
+      NANO_SOURCE_S3_BUCKET: ${NANO_S3_BUCKET_PREFIX}-sources
+      NANO_SOURCE_S3_USE_TLS: "true"
+      NANO_RESEARCH_WORKSPACE_S3_ENDPOINT: s3.${NANO_AWS_REGION}.amazonaws.com
+      NANO_RESEARCH_WORKSPACE_S3_REGION: ${NANO_AWS_REGION}
+      NANO_RESEARCH_WORKSPACE_S3_BUCKET: ${NANO_S3_BUCKET_PREFIX}-research-workspaces
+      NANO_RESEARCH_WORKSPACE_S3_USE_TLS: "true"
       NANO_TOOL_RESULT_REDIS_URL: redis://:nano-tool-results@tool-result-cache:6379/0
       NANO_QDRANT_COLLECTION: nano-source-evidence-gemini-2-768-v1
       NANO_QDRANT_DENSE_DIMENSIONS: "768"
       NANO_QDRANT_URL: http://qdrant:6333
-      NANO_AGENT_TRACE_KAFKA_BROKERS: kafka-1:19092,kafka-2:19092,kafka-3:19092
+      NANO_AGENT_TRACE_KAFKA_BROKERS: kafka-1:19092
       NANO_AGENT_TRACE_KAFKA_TOPIC: nano.observability.agent-trace.v1
       NANO_AGENT_TRACE_KAFKA_CLIENT_ID: nano-worker-agent-trace
       NANO_AGENT_TRACE_KAFKA_PURGE_TOPIC: nano.observability.agent-trace-purge.v1
       NANO_AGENT_TRACE_KAFKA_PURGE_CLIENT_ID: nano-worker-agent-trace-purge
-      NANO_REPLAY_STAGING_S3_ENDPOINT: minio:9000
-      NANO_REPLAY_STAGING_S3_ACCESS_KEY_ID: nano
-      NANO_REPLAY_STAGING_S3_SECRET_ACCESS_KEY: nano-password
-      NANO_REPLAY_STAGING_S3_BUCKET: nano-agent-replay-staging
-      NANO_REPLAY_S3_ENDPOINT: minio:9000
-      NANO_REPLAY_S3_ACCESS_KEY_ID: nano
-      NANO_REPLAY_S3_SECRET_ACCESS_KEY: nano-password
-      NANO_REPLAY_S3_BUCKET: nano-agent-replay
+      NANO_REPLAY_STAGING_S3_ENDPOINT: s3.${NANO_AWS_REGION}.amazonaws.com
+      NANO_REPLAY_STAGING_S3_REGION: ${NANO_AWS_REGION}
+      NANO_REPLAY_STAGING_S3_BUCKET: ${NANO_S3_BUCKET_PREFIX}-agent-replay-staging
+      NANO_REPLAY_STAGING_S3_USE_TLS: "true"
+      NANO_REPLAY_S3_ENDPOINT: s3.${NANO_AWS_REGION}.amazonaws.com
+      NANO_REPLAY_S3_REGION: ${NANO_AWS_REGION}
+      NANO_REPLAY_S3_BUCKET: ${NANO_S3_BUCKET_PREFIX}-agent-replay
+      NANO_REPLAY_S3_USE_TLS: "true"
+      NANO_S3_CREDENTIALS: aws
       NANO_REPLAY_KEY_ID: nano-prod-replay-key-v1
-      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+      OTEL_TRACES_EXPORTER: none
     depends_on:
       postgres:
         condition: service_healthy
       tool-result-cache:
         condition: service_healthy
-      minio-init:
-        condition: service_completed_successfully
       kafka-init:
         condition: service_completed_successfully
       web-reader:
@@ -136,20 +138,19 @@ services:
       NANO_CLICKHOUSE_DATABASE: nano_observability
       NANO_CLICKHOUSE_USER: nano_observability
       NANO_CLICKHOUSE_PASSWORD: nano-observability
-      NANO_REPLAY_STAGING_S3_ENDPOINT: minio:9000
-      NANO_REPLAY_STAGING_S3_ACCESS_KEY_ID: nano
-      NANO_REPLAY_STAGING_S3_SECRET_ACCESS_KEY: nano-password
-      NANO_REPLAY_STAGING_S3_BUCKET: nano-agent-replay-staging
-      NANO_REPLAY_S3_ENDPOINT: minio:9000
-      NANO_REPLAY_S3_ACCESS_KEY_ID: nano
-      NANO_REPLAY_S3_SECRET_ACCESS_KEY: nano-password
-      NANO_REPLAY_S3_BUCKET: nano-agent-replay
-      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+      NANO_REPLAY_STAGING_S3_ENDPOINT: s3.${NANO_AWS_REGION}.amazonaws.com
+      NANO_REPLAY_STAGING_S3_REGION: ${NANO_AWS_REGION}
+      NANO_REPLAY_STAGING_S3_BUCKET: ${NANO_S3_BUCKET_PREFIX}-agent-replay-staging
+      NANO_REPLAY_STAGING_S3_USE_TLS: "true"
+      NANO_REPLAY_S3_ENDPOINT: s3.${NANO_AWS_REGION}.amazonaws.com
+      NANO_REPLAY_S3_REGION: ${NANO_AWS_REGION}
+      NANO_REPLAY_S3_BUCKET: ${NANO_S3_BUCKET_PREFIX}-agent-replay
+      NANO_REPLAY_S3_USE_TLS: "true"
+      NANO_S3_CREDENTIALS: aws
+      OTEL_TRACES_EXPORTER: none
     depends_on:
       clickhouse:
         condition: service_healthy
-      minio-init:
-        condition: service_completed_successfully
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8082/internal/agent-observability/v1/health >/dev/null && wget -qO- http://127.0.0.1:9093/metrics >/dev/null"]
       interval: 5s
@@ -164,25 +165,24 @@ services:
       NANO_CLICKHOUSE_DATABASE: nano_observability
       NANO_CLICKHOUSE_USER: nano_observability
       NANO_CLICKHOUSE_PASSWORD: nano-observability
-      NANO_KAFKA_BROKERS: kafka-1:19092,kafka-2:19092,kafka-3:19092
+      NANO_KAFKA_BROKERS: kafka-1:19092
       NANO_AGENT_TRACE_TOPIC: nano.observability.agent-trace.v1
       NANO_AGENT_TRACE_PURGE_TOPIC: nano.observability.agent-trace-purge.v1
       NANO_AGENT_TRACE_PROCESSOR_GROUP_ID: nano-agent-trace-storage-clickhouse-v1
-      NANO_REPLAY_STAGING_S3_ENDPOINT: minio:9000
-      NANO_REPLAY_STAGING_S3_ACCESS_KEY_ID: nano
-      NANO_REPLAY_STAGING_S3_SECRET_ACCESS_KEY: nano-password
-      NANO_REPLAY_STAGING_S3_BUCKET: nano-agent-replay-staging
-      NANO_REPLAY_S3_ENDPOINT: minio:9000
-      NANO_REPLAY_S3_ACCESS_KEY_ID: nano
-      NANO_REPLAY_S3_SECRET_ACCESS_KEY: nano-password
-      NANO_REPLAY_S3_BUCKET: nano-agent-replay
+      NANO_REPLAY_STAGING_S3_ENDPOINT: s3.${NANO_AWS_REGION}.amazonaws.com
+      NANO_REPLAY_STAGING_S3_REGION: ${NANO_AWS_REGION}
+      NANO_REPLAY_STAGING_S3_BUCKET: ${NANO_S3_BUCKET_PREFIX}-agent-replay-staging
+      NANO_REPLAY_STAGING_S3_USE_TLS: "true"
+      NANO_REPLAY_S3_ENDPOINT: s3.${NANO_AWS_REGION}.amazonaws.com
+      NANO_REPLAY_S3_REGION: ${NANO_AWS_REGION}
+      NANO_REPLAY_S3_BUCKET: ${NANO_S3_BUCKET_PREFIX}-agent-replay
+      NANO_REPLAY_S3_USE_TLS: "true"
+      NANO_S3_CREDENTIALS: aws
     depends_on:
       kafka-init:
         condition: service_completed_successfully
       clickhouse:
         condition: service_healthy
-      minio-init:
-        condition: service_completed_successfully
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9096/metrics >/dev/null"]
       interval: 5s
@@ -255,79 +255,23 @@ services:
       KAFKA_NODE_ID: "1"
       KAFKA_PROCESS_ROLES: broker,controller
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
-      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka-1:9093,2@kafka-2:9093,3@kafka-3:9093
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka-1:9093
       KAFKA_LISTENERS: PLAINTEXT://:19092,CONTROLLER://:9093
       KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
       KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-1:19092
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
       CLUSTER_ID: 4L6g3nShT-eMCtK--X86sw
-      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "3"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
-      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "2"
-      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "3"
-      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: "2"
-      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: "3"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: "1"
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: "1"
       KAFKA_LOG_DIRS: /var/lib/kafka/data
     volumes:
-      - kafka-1-data:/var/lib/kafka/data
-    healthcheck:
-      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server 127.0.0.1:19092 >/dev/null 2>&1"]
-      interval: 5s
-      timeout: 5s
-      retries: 30
-    restart: unless-stopped
-
-  kafka-2:
-    image: apache/kafka:4.3.1
-    hostname: kafka-2
-    environment:
-      KAFKA_NODE_ID: "2"
-      KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
-      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka-1:9093,2@kafka-2:9093,3@kafka-3:9093
-      KAFKA_LISTENERS: PLAINTEXT://:19092,CONTROLLER://:9093
-      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-2:19092
-      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      CLUSTER_ID: 4L6g3nShT-eMCtK--X86sw
-      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "3"
-      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
-      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "2"
-      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "3"
-      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: "2"
-      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: "3"
-      KAFKA_LOG_DIRS: /var/lib/kafka/data
-    volumes:
-      - kafka-2-data:/var/lib/kafka/data
-    healthcheck:
-      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server 127.0.0.1:19092 >/dev/null 2>&1"]
-      interval: 5s
-      timeout: 5s
-      retries: 30
-    restart: unless-stopped
-
-  kafka-3:
-    image: apache/kafka:4.3.1
-    hostname: kafka-3
-    environment:
-      KAFKA_NODE_ID: "3"
-      KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
-      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka-1:9093,2@kafka-2:9093,3@kafka-3:9093
-      KAFKA_LISTENERS: PLAINTEXT://:19092,CONTROLLER://:9093
-      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-3:19092
-      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      CLUSTER_ID: 4L6g3nShT-eMCtK--X86sw
-      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "3"
-      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
-      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "2"
-      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "3"
-      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: "2"
-      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: "3"
-      KAFKA_LOG_DIRS: /var/lib/kafka/data
-    volumes:
-      - kafka-3-data:/var/lib/kafka/data
+      # A one-voter quorum cannot reopen the three-voter metadata log, so the
+      # lean broker keeps its own volume; the full overlay mounts kafka-1-data.
+      - kafka-single-data:/var/lib/kafka/data
     healthcheck:
       test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server 127.0.0.1:19092 >/dev/null 2>&1"]
       interval: 5s
@@ -340,14 +284,10 @@ services:
     depends_on:
       kafka-1:
         condition: service_healthy
-      kafka-2:
-        condition: service_healthy
-      kafka-3:
-        condition: service_healthy
     environment:
-      NANO_KAFKA_BOOTSTRAP_SERVER: kafka-1:19092,kafka-2:19092,kafka-3:19092
-      NANO_KAFKA_REPLICATION_FACTOR: "3"
-      NANO_KAFKA_MIN_INSYNC_REPLICAS: "2"
+      NANO_KAFKA_BOOTSTRAP_SERVER: kafka-1:19092
+      NANO_KAFKA_REPLICATION_FACTOR: "1"
+      NANO_KAFKA_MIN_INSYNC_REPLICAS: "1"
     entrypoint: ["/bin/bash", "/opt/nano/init-topics.sh"]
     volumes:
       - ../kafka/init-topics.sh:/opt/nano/init-topics.sh:ro
@@ -371,37 +311,6 @@ services:
       timeout: 5s
       retries: 30
     restart: unless-stopped
-
-  minio:
-    image: minio/minio:RELEASE.2025-09-07T16-13-09Z
-    command: server /data --console-address ":9001"
-    ports:
-      - "9000:9000"
-    environment:
-      MINIO_ROOT_USER: nano
-      MINIO_ROOT_PASSWORD: nano-password
-    healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
-      interval: 10s
-      timeout: 5s
-      retries: 20
-    volumes:
-      - minio-data:/data
-    restart: unless-stopped
-
-  minio-init:
-    image: minio/mc:RELEASE.2025-08-13T08-35-41Z
-    depends_on:
-      minio:
-        condition: service_healthy
-    entrypoint: ["/bin/sh", "-ec"]
-    command:
-      - |
-        mc alias set local http://minio:9000 nano nano-password
-        mc mb --ignore-existing local/nano-agent-replay-staging
-        mc mb --ignore-existing local/nano-agent-replay
-        mc mb --ignore-existing local/nano-sources
-        mc mb --ignore-existing local/nano-research-workspaces
 
   qdrant:
     image: qdrant/qdrant:v1.15.1
@@ -437,53 +346,8 @@ services:
       MP_SMTP_AUTH_ALLOW_INSECURE: "1"
     restart: unless-stopped
 
-  jaeger:
-    image: jaegertracing/all-in-one:1.62.0
-    environment:
-      COLLECTOR_OTLP_ENABLED: "true"
-    restart: unless-stopped
-
-  prometheus:
-    image: prom/prometheus:v3.1.0
-    volumes:
-      - ../observability/prometheus/prometheus.prod.yml:/etc/prometheus/prometheus.yml:ro
-      - ../observability/prometheus/rules:/etc/prometheus/rules:ro
-      - prometheus-data:/prometheus
-    command:
-      - --config.file=/etc/prometheus/prometheus.yml
-      - --storage.tsdb.path=/prometheus
-      - --storage.tsdb.retention.time=15d
-    # Operator-only: bound to loopback, not exposed through nginx (PRD
-    # criterion 2). Reach it via an SSH tunnel or bastion, same as the
-    # infra services above that have no `ports:` entry at all.
-    ports:
-      - "127.0.0.1:9090:9090"
-    restart: unless-stopped
-
-  grafana:
-    image: grafana/grafana:11.4.0
-    depends_on:
-      prometheus:
-        condition: service_started
-    environment:
-      GF_SECURITY_ADMIN_USER: ${NANO_GRAFANA_ADMIN_USER}
-      GF_SECURITY_ADMIN_PASSWORD: ${NANO_GRAFANA_ADMIN_PASSWORD}
-      GF_AUTH_ANONYMOUS_ENABLED: "false"
-    volumes:
-      - ../observability/grafana/provisioning:/etc/grafana/provisioning:ro
-      - ../observability/grafana/dashboards:/etc/grafana/dashboards:ro
-      - grafana-data:/var/lib/grafana
-    ports:
-      - "127.0.0.1:3000:3000"
-    restart: unless-stopped
-
 volumes:
   postgres-data:
-  kafka-1-data:
-  kafka-2-data:
-  kafka-3-data:
+  kafka-single-data:
   clickhouse-data:
-  minio-data:
   qdrant-data:
-  prometheus-data:
-  grafana-data:

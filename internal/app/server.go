@@ -1067,6 +1067,7 @@ func (s *Server) chatSnapshot(w http.ResponseWriter, r *http.Request, userID, ch
 		return
 	}
 	if err != nil {
+		slog.ErrorContext(r.Context(), "Chat snapshot failed", "error", err, "chat_id", chatID)
 		writeError(w, r, http.StatusInternalServerError, "internal", "error.internal")
 		return
 	}

@@ -504,7 +504,8 @@ func TestConfiguredChatAdmissionPinsTransitiveDefinitionAndPolicy(t *testing.T) 
 }
 
 func definitionAdmissionDeadline() time.Time {
-	return time.Now().UTC().Add(10 * time.Minute)
+	// PostgreSQL keeps microseconds; Linux clocks carry nanoseconds.
+	return time.Now().UTC().Truncate(time.Microsecond).Add(10 * time.Minute)
 }
 
 func TestPostgresRuntimeLoadsConfiguredChatRootWithoutLegacyFields(t *testing.T) {

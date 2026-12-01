@@ -44,7 +44,7 @@ wait_completed_service() {
     return 1
   fi
 }
-wait_completed_service minio-init
+wait_completed_service object-store-init
 wait_completed_service kafka-init
 for i in $(seq 1 60); do
   if docker compose -f infra/compose/compose.yaml exec -T postgres pg_isready -U nano -d nano >/dev/null 2>&1; then

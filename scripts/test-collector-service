@@ -9,8 +9,8 @@ export NANO_COLLECTOR_ADDR="${NANO_COLLECTOR_ADDR:-127.0.0.1:18082}"
 export NANO_COLLECTOR_SERVICE_TOKEN="${NANO_COLLECTOR_SERVICE_TOKEN:-nano-local-collector-token}"
 export NANO_COLLECTOR_QUERY_TOKEN="${NANO_COLLECTOR_QUERY_TOKEN:-nano-local-collector-query-token}"
 
-docker compose -f infra/compose/compose.yaml up -d postgres clickhouse minio minio-init >/dev/null
-docker compose -f infra/compose/compose.yaml wait minio-init >/dev/null
+docker compose -f infra/compose/compose.yaml up -d postgres clickhouse object-store object-store-init >/dev/null
+docker compose -f infra/compose/compose.yaml wait object-store-init >/dev/null
 for _ in $(seq 1 60); do
   if docker compose -f infra/compose/compose.yaml exec -T postgres pg_isready -U nano -d nano >/dev/null 2>&1; then
     break
