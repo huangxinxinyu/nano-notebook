@@ -66,7 +66,7 @@ func TestClickHouseTraceAnalyticsOverviewUsesTerminalDenominatorsAndCoverage(t *
 	}
 	suffix := fmt.Sprintf("analytics-overview-%d", time.Now().UnixNano())
 	notebookID := "notebook-" + suffix
-	base := time.Date(2026, 8, 17, 10, 0, 0, 0, time.UTC)
+	base := analyticsFixtureBase(10)
 	seedClickHouseAnalyticsSummary(t, ctx, connection, analyticsSummarySeed{
 		TraceID: "ok-" + suffix, NotebookID: notebookID, Agent: "agent-a", Model: "model-a",
 		StartedAt: base, LastObserved: base.Add(100 * time.Millisecond), Status: "ok", Duration: int64Pointer(100_000_000),
@@ -120,7 +120,7 @@ func TestClickHouseTraceAnalyticsTimeseriesAndLatencyKeepActiveRunsOutOfPercenti
 	}
 	suffix := fmt.Sprintf("analytics-series-%d", time.Now().UnixNano())
 	notebookID := "notebook-" + suffix
-	base := time.Date(2026, 8, 17, 10, 0, 0, 0, time.UTC)
+	base := analyticsFixtureBase(10)
 	seedClickHouseAnalyticsSummary(t, ctx, connection, analyticsSummarySeed{
 		TraceID: "ok-" + suffix, NotebookID: notebookID, Agent: "agent-a", Model: "model-a",
 		StartedAt: base.Add(5 * time.Minute), LastObserved: base.Add(5*time.Minute + 100*time.Millisecond), Status: "ok", Duration: int64Pointer(100_000_000),
@@ -172,7 +172,7 @@ func TestClickHouseTraceAnalyticsBreakdownsAndToolsUseTypedDimensions(t *testing
 	}
 	suffix := fmt.Sprintf("analytics-breakdown-%d", time.Now().UnixNano())
 	notebookID := "notebook-" + suffix
-	base := time.Date(2026, 8, 17, 12, 0, 0, 0, time.UTC)
+	base := analyticsFixtureBase(12)
 	seedClickHouseAnalyticsSummary(t, ctx, connection, analyticsSummarySeed{
 		TraceID: "ok-" + suffix, NotebookID: notebookID, Agent: "agent-a", Model: "model-a", Provider: "aliyun",
 		StartedAt: base, LastObserved: base.Add(time.Second), Status: "ok", Duration: int64Pointer(100_000_000), Attempts: 1,
@@ -344,3 +344,10 @@ func seedClickHouseSpanAnalytics(t *testing.T, ctx context.Context, connection d
 
 func int64Pointer(value int64) *int64       { return &value }
 func float64Pointer(value float64) *float64 { return &value }
+
+// analyticsFixtureBase is the given hour a week ago. Trace tables expire rows
+// after 90 days, so fixtures pinned to a calendar date eventually vanish.
+func analyticsFixtureBase(hour int) time.Time {
+	day := time.Now().UTC().AddDate(0, 0, -7).Truncate(24 * time.Hour)
+	return day.Add(time.Duration(hour) * time.Hour)
+}
