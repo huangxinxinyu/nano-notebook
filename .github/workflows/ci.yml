@@ -1,0 +1,137 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches-ignore: [main]
+  workflow_call:
+    inputs:
+      base:
+        description: Commit the change set is measured from; empty runs every suite.
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    name: Select suites
+    runs-on: ubuntu-24.04-arm
+    outputs:
+      suites: ${{ steps.plan.outputs.suites }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          CALLER_BASE: ${{ inputs.base }}
+        run: |
+          case "$EVENT" in
+            pull_request) base="$PR_BASE" ;;
+            # This workflow's own push trigger ignores main, so a push to main
+            # means Deploy called it and chose the base.
+            push)
+              if [ "$GITHUB_REF" = refs/heads/main ]; then
+                base="$CALLER_BASE"
+              elif [ "$PUSH_BEFORE" = 0000000000000000000000000000000000000000 ]; then
+                base="$(git merge-base origin/main "$GITHUB_SHA")"
+              else
+                base="$PUSH_BEFORE"
+              fi
+              ;;
+            *) base="$CALLER_BASE" ;;
+          esac
+          echo "base=${base:-<none>}"
+          scripts/ci-changes "$base" "$GITHUB_SHA" | tee -a "$GITHUB_OUTPUT"
+
+  go:
+    name: Go
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.suites), 'go')
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: scripts/test-go-readiness
+      - run: scripts/test-go
+
+  web:
+    name: Web
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.suites), 'web')
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+        working-directory: web
+      - run: scripts/test-web
+
+  web-reader:
+    name: Web Reader
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.suites), 'web-reader')
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: services/web-reader/package-lock.json
+      - run: npm ci
+        working-directory: services/web-reader
+      - run: scripts/test-web-reader
+
+  document-renderer:
+    name: Document Renderer
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.suites), 'document-renderer')
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: scripts/test-document-renderer
+
+  source-map-parser:
+    name: Source Map Parser
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.suites), 'source-map-parser')
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/test-source-map-parser
+
+  # One stable check for branch protection and for Deploy to wait on:
+  # skipped suites pass, failed or cancelled ones do not.
+  passed:
+    name: CI passed
+    needs: [changes, go, web, web-reader, document-renderer, source-map-parser]
+    if: always()
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          case " $RESULTS " in
+            *" failure "*|*" cancelled "*) exit 1 ;;
+          esac

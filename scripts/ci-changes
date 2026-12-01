@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# Decide which test suites and deployable services a change touches.
+#
+# Usage: scripts/ci-changes [BASE] [HEAD]
+#
+# Prints GitHub Actions outputs:
+#   suites=["go","web",...]          test suites to run
+#   services=["worker","nginx",...]  images to rebuild and redeploy
+#   full_deploy=true|false           recreate the whole production stack
+#
+# An empty BASE, or a BASE that is not an ancestor of HEAD, selects everything.
+# Go services are matched through `go list -deps`, so a change to a shared
+# package (including the migrations in internal/app) selects every service
+# that links it.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+base="${1:-}"
+head="${2:-HEAD}"
+
+all_suites=(go web web-reader document-renderer source-map-parser)
+all_services=(control-plane worker collector agent-trace-processor document-renderer web-reader nginx)
+go_services=(control-plane worker collector agent-trace-processor document-renderer)
+
+# Changes here can affect every suite and every service.
+global_paths=(.github/workflows scripts/ci-changes infra/compose .dockerignore)
+
+everything=false
+changed=""
+if [ -z "$base" ] || ! git merge-base --is-ancestor "$base" "$head" 2>/dev/null; then
+  everything=true
+else
+  changed="$(git diff --name-only "$base" "$head")"
+fi
+# Test files and fixtures select suites but never change a built image.
+shipped="$(grep -vE '_test\.go$|(^|/)testdata/' <<<"$changed" || true)"
+
+# touches PREFIX... succeeds when a changed file equals a prefix or lies under it.
+# ships PREFIX... does the same over files that end up in an image.
+touches() { matches "$changed" "$@"; }
+ships() { matches "$shipped" "$@"; }
+
+matches() {
+  local files="$1" file prefix
+  shift
+  while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    for prefix in "$@"; do
+      if [ "$file" = "$prefix" ] || [[ "$file" == "$prefix/"* ]]; then
+        return 0
+      fi
+    done
+  done <<<"$files"
+  return 1
+}
+
+# module_dirs lists repo-relative directories of this module's packages.
+module_dirs() {
+  go list "$@" | sed -n "s|^$ROOT/||p" | grep -v '^web/node_modules/' || true
+}
+
+if [ "$everything" = false ] && touches "${global_paths[@]}"; then
+  everything=true
+fi
+
+suites=()
+services=()
+if [ "$everything" = true ]; then
+  suites=("${all_suites[@]}")
+  services=("${all_services[@]}")
+else
+  go_dirs=()
+  while IFS= read -r dir; do go_dirs+=("$dir"); done < <(module_dirs -f '{{.Dir}}' ./...)
+  if touches go.mod go.sum evals scripts/test-go scripts/test-go-readiness "${go_dirs[@]}"; then
+    suites+=(go)
+  fi
+  touches web && suites+=(web)
+  touches services/web-reader infra/web-reader scripts/test-web-reader && suites+=(web-reader)
+  touches services/source-map-parser scripts/test-source-map-parser && suites+=(source-map-parser)
+
+  for service in "${go_services[@]}"; do
+    deps=()
+    while IFS= read -r dir; do deps+=("$dir"); done < <(module_dirs -deps -f '{{if not .Standard}}{{.Dir}}{{end}}' "./cmd/$service")
+    extra=()
+    [ "$service" = worker ] && extra+=(evals/rag/pinned-config-v1.json)
+    if ships go.mod go.sum "infra/$service" "${deps[@]}" ${extra[@]+"${extra[@]}"}; then
+      services+=("$service")
+      [ "$service" = document-renderer ] && suites+=(document-renderer)
+    fi
+  done
+  touches scripts/test-document-renderer && [[ " ${suites[*]} " != *" document-renderer "* ]] && suites+=(document-renderer)
+  ships infra/web-reader services/web-reader/src services/web-reader/package.json services/web-reader/package-lock.json services/web-reader/tsconfig.json && services+=(web-reader)
+  # web/tests holds Playwright specs and *.test.tsx files never reach the bundle.
+  if ships infra/nginx || grep -E '^web/' <<<"$shipped" | grep -vE '^web/tests/|\.test\.tsx?$' | grep -q .; then
+    services+=(nginx)
+  fi
+fi
+
+json_array() {
+  local out="" item
+  for item in "$@"; do out+="\"$item\","; done
+  printf '[%s]' "${out%,}"
+}
+
+echo "suites=$(json_array ${suites[@]+"${suites[@]}"})"
+echo "services=$(json_array ${services[@]+"${services[@]}"})"
+echo "full_deploy=$everything"
