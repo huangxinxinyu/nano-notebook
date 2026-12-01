@@ -1,6 +1,6 @@
 module github.com/huangxinxinyu/nano-notebook
 
-go 1.25.0
+go 1.26.4
 
 require (
 	github.com/ClickHouse/clickhouse-go/v2 v2.40.0
