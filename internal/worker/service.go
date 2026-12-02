@@ -28,7 +28,6 @@ type Service struct {
 	queue             JobQueue
 	executor          Executor
 	scanInterval      time.Duration
-	runTimeout        time.Duration
 	heartbeatInterval time.Duration
 	leaseDuration     time.Duration
 	maxConcurrency    int
@@ -43,23 +42,23 @@ func (s *Service) WithMetrics(catalog *metrics.Catalog) *Service {
 	return s
 }
 
-func NewService(pool *pgxpool.Pool, queue JobQueue, executor Executor, scanInterval, runTimeout time.Duration) *Service {
-	return NewServiceWithConcurrency(pool, queue, executor, scanInterval, runTimeout, 1)
+func NewService(pool *pgxpool.Pool, queue JobQueue, executor Executor, scanInterval time.Duration) *Service {
+	return NewServiceWithConcurrency(pool, queue, executor, scanInterval, 1)
 }
 
-func NewServiceWithConcurrency(pool *pgxpool.Pool, queue JobQueue, executor Executor, scanInterval, runTimeout time.Duration, maxConcurrency int) *Service {
+// An Attempt has no wall-clock limit of its own. Each model and tool call
+// carries its own timeout, the lease heartbeat detects a dead worker, and
+// Definition limits plus the Run deadline bound the Run's total work.
+func NewServiceWithConcurrency(pool *pgxpool.Pool, queue JobQueue, executor Executor, scanInterval time.Duration, maxConcurrency int) *Service {
 	if scanInterval <= 0 {
 		scanInterval = 5 * time.Second
-	}
-	if runTimeout <= 0 {
-		runTimeout = 210 * time.Second
 	}
 	if maxConcurrency <= 0 {
 		maxConcurrency = 1
 	}
 	return &Service{
 		pool: pool, queue: queue, executor: executor,
-		scanInterval: scanInterval, runTimeout: runTimeout,
+		scanInterval:      scanInterval,
 		heartbeatInterval: 10 * time.Second, leaseDuration: jobs.DefaultLeaseDuration, maxConcurrency: maxConcurrency,
 	}
 }
@@ -115,8 +114,7 @@ func (s *Service) ProcessAvailable(ctx context.Context) (int, error) {
 }
 
 func (s *Service) executeClaim(ctx context.Context, job jobs.ClaimedJob) error {
-	timeoutCtx, timeoutCancel := context.WithTimeout(ctx, s.runTimeout)
-	runCtx, cancelRun := context.WithCancelCause(timeoutCtx)
+	runCtx, cancelRun := context.WithCancelCause(ctx)
 	stopHeartbeat := make(chan struct{})
 	heartbeatDone := make(chan struct{})
 	heartbeatFailure := make(chan error, 1)
@@ -158,7 +156,6 @@ func (s *Service) executeClaim(ctx context.Context, job jobs.ClaimedJob) error {
 	close(stopHeartbeat)
 	<-heartbeatDone
 	cancelRun(nil)
-	timeoutCancel()
 
 	var heartbeatErr error
 	select {

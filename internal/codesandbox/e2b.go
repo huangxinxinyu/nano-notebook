@@ -30,6 +30,10 @@ const (
 	e2bSandboxGrace = 2 * time.Minute
 	e2bSetupTimeout = 20 * time.Second
 	e2bKillTimeout  = 10 * time.Second
+	// e2bRequestTimeout bounds each create, upload and download request,
+	// since nothing above the runner does. No latency history exists yet, so
+	// it is generous: a stuck request hangs far longer than this.
+	e2bRequestTimeout = 30 * time.Second
 	// The listing holds at most 4*MaxOutputFiles short names.
 	e2bManifestMaxBytes = 64 * 1024
 )
@@ -193,6 +197,8 @@ func (r *E2BRunner) validateRequest(request Request) error {
 }
 
 func (r *E2BRunner) create(ctx context.Context, metadata map[string]string) (e2bSandbox, error) {
+	ctx, cancel := context.WithTimeout(ctx, e2bRequestTimeout)
+	defer cancel()
 	ttl := int((r.config.ExecutionTimeout + e2bSetupTimeout + e2bSandboxGrace) / time.Second)
 	fields := map[string]any{"templateID": r.config.Template, "timeout": ttl, "allow_internet_access": false}
 	if len(metadata) > 0 {
@@ -286,6 +292,8 @@ func fileTarget(filePath string) string {
 }
 
 func (r *E2BRunner) upload(ctx context.Context, sandbox e2bSandbox, filePath string, content []byte) error {
+	ctx, cancel := context.WithTimeout(ctx, e2bRequestTimeout)
+	defer cancel()
 	request, err := r.sandboxRequest(ctx, http.MethodPost, sandbox, e2bEnvdPort, fileTarget(filePath), bytes.NewReader(content))
 	if err != nil {
 		return err
@@ -301,6 +309,8 @@ func (r *E2BRunner) upload(ctx context.Context, sandbox e2bSandbox, filePath str
 }
 
 func (r *E2BRunner) download(ctx context.Context, sandbox e2bSandbox, filePath string) ([]byte, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, e2bRequestTimeout)
+	defer cancel()
 	request, err := r.sandboxRequest(ctx, http.MethodGet, sandbox, e2bEnvdPort, fileTarget(filePath), nil)
 	if err != nil {
 		return nil, false, err

@@ -72,7 +72,7 @@ func (c *BifrostClient) Embed(ctx context.Context, request EmbeddingRequest) (Em
 	if err != nil {
 		return EmbeddingOutcome{}, err
 	}
-	responseBody, latency, err := c.capabilityRequest(ctx, "/v1/embeddings", body)
+	responseBody, latency, err := c.capabilityRequest(ctx, "/v1/embeddings", body, embeddingRequestTimeout)
 	if err != nil {
 		return EmbeddingOutcome{}, err
 	}
@@ -144,7 +144,7 @@ func (c *BifrostClient) Rerank(ctx context.Context, request RerankRequest) (Rera
 	if err != nil {
 		return RerankOutcome{}, err
 	}
-	responseBody, latency, err := c.capabilityRequest(ctx, "/v1/rerank", body)
+	responseBody, latency, err := c.capabilityRequest(ctx, "/v1/rerank", body, rerankRequestTimeout)
 	if err != nil {
 		return RerankOutcome{}, err
 	}
@@ -190,7 +190,19 @@ func (c *BifrostClient) Rerank(ctx context.Context, request RerankRequest) (Rera
 	return RerankOutcome{CandidateIDs: ordered, Scores: scores, Metadata: metadata}, nil
 }
 
-func (c *BifrostClient) capabilityRequest(ctx context.Context, path string, body []byte) ([]byte, time.Duration, error) {
+// Each request bounds its own time because an Agent Attempt has no wall-clock
+// limit. The margin is generous on purpose: a stuck call hangs far longer, so
+// the only risk worth guarding against is cutting off a normal one. Slowest
+// successful calls seen on 2026-12-02: embedding 0.63 s over 347 single-text
+// calls (no batches in the sample), rerank 11.4 s over 53 calls.
+const (
+	embeddingRequestTimeout = 15 * time.Second
+	rerankRequestTimeout    = 20 * time.Second
+)
+
+func (c *BifrostClient) capabilityRequest(ctx context.Context, path string, body []byte, timeout time.Duration) ([]byte, time.Duration, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	startedAt := time.Now()
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(body))
 	if err != nil {

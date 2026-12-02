@@ -34,7 +34,7 @@ func TestTenMixedInteractiveJobsCanRunWithoutSharingBackgroundCapacity(t *testin
 		sourceLeases = append(sourceLeases, sourcejobs.Lease{ID: fmt.Sprintf("source_job_%d", index), SourceID: fmt.Sprintf("source_%d", index), NotebookID: "nb", LeaseToken: fmt.Sprintf("token_%d", index)})
 	}
 
-	agentService := worker.NewServiceWithConcurrency(nil, &agentCapacityQueue{jobs: agentJobs}, capacityAgentExecutor{started: started, release: release}, time.Second, time.Minute, workload.DefaultAgentConcurrency)
+	agentService := worker.NewServiceWithConcurrency(nil, &agentCapacityQueue{jobs: agentJobs}, capacityAgentExecutor{started: started, release: release}, time.Second, workload.DefaultAgentConcurrency)
 	sourceService := sourceprocessing.NewServiceWithConcurrency(&sourceCapacityQueue{leases: sourceLeases}, capacitySourceProcessor{started: started, release: release}, time.Hour, time.Second, workload.DefaultSourceConcurrency)
 	done := make(chan error, 2)
 	go func() { _, err := agentService.ProcessAvailable(context.Background()); done <- err }()
