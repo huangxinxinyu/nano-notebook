@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/huangxinxinyu/nano-notebook/internal/agentcatalog"
 	"testing"
 	"time"
 )
@@ -51,7 +52,7 @@ func TestLoadControlPlaneConfigDefaultsToQwenPlus(t *testing.T) {
 	if config.DefaultModel != "openrouter/qwen/qwen-plus" {
 		t.Fatalf("Default model = %q, want openrouter/qwen/qwen-plus", config.DefaultModel)
 	}
-	if config.AgentRelease.String() != "nano.default@36" {
+	if config.AgentRelease.String() != agentcatalog.DefaultRelease {
 		t.Fatalf("Agent release = %q", config.AgentRelease)
 	}
 }

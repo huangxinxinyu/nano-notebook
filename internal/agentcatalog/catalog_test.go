@@ -797,7 +797,7 @@ func TestRetiredSourceDiscoveryDefinitionsStayArchivedAndResolvable(t *testing.T
 			t.Fatalf("historical child definition lost compatibility: %+v ok=%v", definition, ok)
 		}
 	}
-	current, _ := catalog.ResolveRelease(MustParseReference("nano.default@36"))
+	current, _ := catalog.ResolveRelease(MustParseReference(DefaultRelease))
 	for _, root := range current.Roots {
 		definition, _ := catalog.ResolveDefinition(root)
 		if definition.Archived || len(definition.Children) != 0 {
@@ -968,6 +968,22 @@ func TestReleaseV61BoundsPlannerScoutingAndKeepsEveryOtherRoot(t *testing.T) {
 	if !ok || !priorOK || planner.Prompts["planner"].String() != "agent.deep-research-planner@15" ||
 		planner.ModelPolicy != prior.ModelPolicy || planner.Limits != prior.Limits {
 		t.Fatalf("planner=%+v prior=%+v", planner, prior)
+	}
+}
+
+func TestDefaultReleaseIsTheNewestEmbeddedRelease(t *testing.T) {
+	catalog, err := LoadEmbedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned := MustParseReference(DefaultRelease)
+	if _, ok := catalog.ResolveRelease(pinned); !ok {
+		t.Fatalf("default release %s is not embedded", DefaultRelease)
+	}
+	for _, release := range catalog.Releases() {
+		if reference := release.Reference(); reference.Identity == pinned.Identity && reference.Version > pinned.Version {
+			t.Fatalf("%s exists but the default is still %s; move DefaultRelease when adding a release", reference, DefaultRelease)
+		}
 	}
 }
 
