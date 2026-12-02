@@ -108,7 +108,7 @@ func NewMCPToolRegistry(registrations ...MCPToolRegistration) (*MCPToolRegistry,
 		definition := registration.Action.Definition()
 		var schema map[string]json.RawMessage
 		if !mcpToolNamePattern.MatchString(definition.Name) || strings.TrimSpace(definition.Description) == "" ||
-			len([]rune(strings.TrimSpace(definition.Description))) > 512 || len(definition.InputSchema) == 0 ||
+			len([]rune(strings.TrimSpace(definition.Description))) > maxActionDescriptionRunes || len(definition.InputSchema) == 0 ||
 			len(definition.InputSchema) > 16*1024 || json.Unmarshal(definition.InputSchema, &schema) != nil || schema == nil {
 			return nil, fmt.Errorf("invalid MCP Tool definition %q", definition.Name)
 		}

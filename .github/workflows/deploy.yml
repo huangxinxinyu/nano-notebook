@@ -268,6 +268,11 @@ jobs:
             if ! reconcile; then
               docker compose --env-file "$compose_env" -f infra/compose/compose.prod.yaml ps || true
               docker compose --env-file "$compose_env" -f infra/compose/compose.prod.yaml logs --no-color --tail=200 control-plane || true
+              # Show every service that is not running healthy, not only control-plane.
+              for service in $(docker compose --env-file "$compose_env" -f infra/compose/compose.prod.yaml ps --all \
+                --format '{{.Service}} {{.State}} {{.Health}}' | awk '$1 != "control-plane" && ($2 != "running" || ($3 != "" && $3 != "healthy")) {print $1}'); do
+                docker compose --env-file "$compose_env" -f infra/compose/compose.prod.yaml logs --no-color --tail=100 "$service" || true
+              done
               exit 1
             fi
 
