@@ -336,6 +336,20 @@ func createRuntimeSubagentInTx(ctx context.Context, tx pgx.Tx, request ActionReq
 	if err != nil {
 		return "", err
 	}
+	// A Definition with subagent_model_policy runs its children on that Model
+	// Policy, with the Context Policy and Provider Capability registered for it.
+	if _, err = tx.Exec(ctx, `update agent_runs child set
+		model_policy_identity=model.policy_identity,model_policy_version=model.policy_version,
+		model_policy_sha256=model.policy_sha256,provider_model=model.provider_model,
+		provider_capability_identity=model.capability_identity,provider_capability_version=model.capability_version,
+		provider_capability_sha256=model.capability_sha256,
+		model_context_policy_identity=model.context_policy_identity,
+		model_context_policy_version=model.context_policy_version,
+		model_context_policy_sha256=model.context_policy_sha256
+		from agent_runs pinned cross join lateral nano_runtime_subagent_model(pinned.definition_identity,pinned.definition_version) model
+		where pinned.id=$1 and child.id=$1`, childID); err != nil {
+		return "", err
+	}
 	if _, err = tx.Exec(ctx, `insert into agent_subagents(child_run_id,parent_run_id,action_id,task_name,message) values($1,$2,$3,$4,$5)`, childID, request.Attempt.RunID, actionID, input.TaskName, input.Message); err != nil {
 		return "", err
 	}

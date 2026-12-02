@@ -1,6 +1,7 @@
 package agentcatalog
 
 import (
+	"fmt"
 	"io/fs"
 	"strings"
 	"testing"
@@ -13,7 +14,7 @@ func TestEmbeddedCatalogContainsSprint11ProductionAgents(t *testing.T) {
 		t.Fatal(err)
 	}
 	definitions := catalog.Definitions()
-	if got, want := len(definitions), 88; got != want {
+	if got, want := len(definitions), 90; got != want {
 		t.Fatalf("definitions=%d want=%d", got, want)
 	}
 	want := map[string]struct {
@@ -356,6 +357,14 @@ func TestEmbeddedCatalogContainsSprint11ProductionAgents(t *testing.T) {
 		},
 		"research.executor@47": {
 			executor: "research_root", model: "agent.deep-research-deepseek-flash@3",
+			tools: []string{"assemble_research_report", "complete_research", "edit_research_file", "inspect_source", "list_agents", "list_research_files", "read_research_file", "read_skill", "read_source", "read_tool_result", "read_url", "record_claim", "rewrite_todo_list", "run_python", "save_url_as_source", "search_evidence", "search_text", "spawn_agent", "update_todo_status", "wait_agent", "web_search", "write_research_file"},
+		},
+		"research.executor@48": {
+			executor: "research_root", model: "agent.deep-research-deepseek-flash@3",
+			tools: []string{"assemble_research_report", "complete_research", "edit_research_file", "inspect_source", "list_agents", "list_research_files", "read_research_file", "read_skill", "read_source", "read_tool_result", "read_url", "record_claim", "rewrite_todo_list", "run_python", "save_url_as_source", "search_evidence", "search_text", "spawn_agent", "update_todo_status", "wait_agent", "web_search", "write_research_file"},
+		},
+		"research.executor@49": {
+			executor: "research_root", model: "agent.deep-research-deepseek@3",
 			tools: []string{"assemble_research_report", "complete_research", "edit_research_file", "inspect_source", "list_agents", "list_research_files", "read_research_file", "read_skill", "read_source", "read_tool_result", "read_url", "record_claim", "rewrite_todo_list", "run_python", "save_url_as_source", "search_evidence", "search_text", "spawn_agent", "update_todo_status", "wait_agent", "web_search", "write_research_file"},
 		},
 		"studio.report@4": {
@@ -1007,5 +1016,63 @@ func TestReleaseV62AsksPlannerForStrictJSONAndKeepsEveryOtherRoot(t *testing.T) 
 	if !ok || !priorOK || planner.Version != 20 || planner.Prompts["planner"].String() != "agent.deep-research-planner@16" ||
 		planner.ModelPolicy != prior.ModelPolicy || planner.Limits != prior.Limits {
 		t.Fatalf("planner=%+v prior=%+v", planner, prior)
+	}
+}
+
+func TestReleaseV63ReplaysRepeatedURLReadsAndKeepsEveryOtherRoot(t *testing.T) {
+	catalog, err := LoadEmbedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, ok := catalog.ResolveRelease(MustParseReference("nano.default@63"))
+	previous, previousOK := catalog.ResolveRelease(MustParseReference("nano.default@62"))
+	if !ok || !previousOK || len(release.Roots) != len(previous.Roots) {
+		t.Fatalf("release=%+v previous=%+v", release, previous)
+	}
+	for root, reference := range release.Roots {
+		if want := previous.Roots[root]; root != "research" && reference != want {
+			t.Fatalf("%s changed: %s -> %s", root, want, reference)
+		}
+	}
+	executor, ok := catalog.ResolveDefinition(release.Roots["research"])
+	prior, priorOK := catalog.ResolveDefinition(previous.Roots["research"])
+	if !ok || !priorOK || executor.Version != 48 || executor.ModelPolicy != prior.ModelPolicy || executor.Limits != prior.Limits ||
+		strings.Join(executor.Tools, ",") != strings.Join(prior.Tools, ",") || len(executor.Prompts) != len(prior.Prompts) {
+		t.Fatalf("executor=%+v prior=%+v", executor, prior)
+	}
+	for role, prompt := range prior.Prompts {
+		if executor.Prompts[role] != prompt {
+			t.Fatalf("prompt %s changed: %s -> %s", role, prompt, executor.Prompts[role])
+		}
+	}
+}
+
+func TestReleaseDRB1RunsResearchRootOnProSubagentsOnFlashAndKeepsEveryOtherRoot(t *testing.T) {
+	catalog, err := LoadEmbedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, ok := catalog.ResolveRelease(MustParseReference("nano.drb@1"))
+	base, baseOK := catalog.ResolveRelease(MustParseReference("nano.default@63"))
+	if !ok || !baseOK || len(release.Roots) != len(base.Roots) {
+		t.Fatalf("release=%+v base=%+v", release, base)
+	}
+	for root, reference := range release.Roots {
+		if want := base.Roots[root]; root != "research" && reference != want {
+			t.Fatalf("%s changed: %s -> %s", root, want, reference)
+		}
+	}
+	executor, ok := catalog.ResolveDefinition(release.Roots["research"])
+	prior, priorOK := catalog.ResolveDefinition(base.Roots["research"])
+	if !ok || !priorOK || executor.Version != 49 || executor.ModelPolicy != MustParseReference("agent.deep-research-deepseek@3") ||
+		executor.SubagentModelPolicy == nil || *executor.SubagentModelPolicy != prior.ModelPolicy ||
+		executor.Limits != prior.Limits || strings.Join(executor.Tools, ",") != strings.Join(prior.Tools, ",") ||
+		fmt.Sprint(executor.Skills) != fmt.Sprint(prior.Skills) || len(executor.Prompts) != len(prior.Prompts) {
+		t.Fatalf("executor=%+v prior=%+v", executor, prior)
+	}
+	for role, prompt := range prior.Prompts {
+		if executor.Prompts[role] != prompt {
+			t.Fatalf("prompt %s changed: %s -> %s", role, prompt, executor.Prompts[role])
+		}
 	}
 }

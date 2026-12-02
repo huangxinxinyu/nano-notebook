@@ -144,6 +144,22 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual(signals["claims"], {"status": {"verified": 1, "not_found": 1},
                                              "stance": {"contradicts": 1, "unspecified": 1}})
 
+    def test_rereading_the_workspace_after_a_write_is_not_a_repeat(self):
+        def act(name, value, error_code=None):
+            return {"run_id": "root", "name": name, "input": value, "status": "succeeded",
+                    "output_status": None, "error_code": error_code}
+        section = {"path": "sections/01.md"}
+        record = {"trees": [], "runs": [], "actions": [
+            act("read_research_file", section),
+            act("edit_research_file", {"path": "sections/01.md", "old": "a", "new": "b"}),
+            act("read_research_file", section),
+            act("read_research_file", section),
+            act("read_url", {"url": "https://example.com"}),
+            act("read_url", {"url": "https://example.com"}, "research_duplicate_action"),
+        ]}
+        signals = e.process_signals(record)
+        self.assertEqual((signals["exact_repeats"], signals["near_repeats"], signals["blocked_repeats"]), (2, 0, 1))
+
     def test_reworded_chinese_searches_are_near_repeats(self):
         record = {"trees": [], "runs": [], "actions": [
             {"run_id": "r", "name": "web_search", "input": {"query": q}, "status": "succeeded", "output_status": None}

@@ -41,23 +41,58 @@ create policy agent_subagents_worker on agent_subagents for all to nano_worker u
 drop policy if exists agent_subagent_waits_worker on agent_subagent_waits;
 create policy agent_subagent_waits_worker on agent_subagent_waits for all to nano_worker using (true) with check (true);
 
+-- The registered Model Policy, Provider Capability and Context Policy a
+-- Definition's runtime subagents run on when it declares
+-- subagent_model_policy; no row when its subagents inherit the root's model.
+create or replace function nano_runtime_subagent_model(definition_identity text, definition_version integer)
+returns table(policy_identity text, policy_version integer, policy_sha256 text, provider_model text,
+	capability_identity text, capability_version integer, capability_sha256 text,
+	context_policy_identity text, context_policy_version integer, context_policy_sha256 text)
+language sql stable as $$
+	select policy.policy_identity,policy.policy_version,policy.canonical_sha256,policy.provider_model,
+		capability.capability_identity,capability.capability_version,capability.canonical_sha256,
+		context_policy.context_policy_identity,context_policy.context_policy_version,context_policy.canonical_sha256
+	from agent_definition_versions definition
+	join agent_model_policy_versions policy
+		on policy.policy_identity=split_part(definition.canonical_payload->>'subagent_model_policy','@',1)
+		and policy.policy_version=split_part(definition.canonical_payload->>'subagent_model_policy','@',2)::integer
+	join agent_model_context_policy_versions context_policy
+		on context_policy.model_policy_identity=policy.policy_identity and context_policy.model_policy_version=policy.policy_version
+	join provider_model_capability_versions capability
+		on capability.capability_identity=context_policy.capability_identity
+		and capability.capability_version=context_policy.capability_version
+		and capability.provider_model=policy.provider_model
+	where definition.definition_identity=$1 and definition.definition_version=$2
+		and definition.canonical_payload ? 'subagent_model_policy'
+$$;
+
 create or replace function nano_validate_runtime_subagent()
 returns trigger language plpgsql as $$
-declare parent agent_runs%rowtype; child agent_runs%rowtype;
+declare parent agent_runs%rowtype; child agent_runs%rowtype; model record;
 begin
 	select * into parent from agent_runs where id=new.parent_run_id for update;
 	select * into child from agent_runs where id=new.child_run_id;
+	select * into model from nano_runtime_subagent_model(parent.definition_identity,parent.definition_version);
+	if not found then
+		select parent.model_policy_identity as policy_identity,parent.model_policy_version as policy_version,
+			parent.model_policy_sha256 as policy_sha256,parent.provider_model as provider_model,
+			parent.provider_capability_sha256 as capability_sha256,parent.model_context_policy_sha256 as context_policy_sha256
+		into model;
+	end if;
 	if parent.status<>'running' or parent.runtime_kind<>'configured'
 		or parent.executor_identity<>'research_root'
 		or exists(select 1 from agent_subagents where child_run_id=parent.id)
 		or child.status<>'queued' or child.runtime_kind<>'configured'
 		or (child.tree_id,child.definition_identity,child.definition_version,child.definition_sha256,
-			child.executor_identity,child.model_policy_identity,child.model_policy_version,child.model_policy_sha256,
-			child.provider_model,child.provider_capability_sha256,child.model_context_policy_sha256,child.parent_context_manifest)
+			child.executor_identity,child.parent_context_manifest)
 		is distinct from
 		(parent.tree_id,parent.definition_identity,parent.definition_version,parent.definition_sha256,
-			parent.executor_identity,parent.model_policy_identity,parent.model_policy_version,parent.model_policy_sha256,
-			parent.provider_model,parent.provider_capability_sha256,parent.model_context_policy_sha256,parent.parent_context_manifest)
+			parent.executor_identity,parent.parent_context_manifest)
+		or (child.model_policy_identity,child.model_policy_version,child.model_policy_sha256,
+			child.provider_model,child.provider_capability_sha256,child.model_context_policy_sha256)
+		is distinct from
+		(model.policy_identity,model.policy_version,model.policy_sha256,
+			model.provider_model,model.capability_sha256,model.context_policy_sha256)
 	then raise exception 'runtime subagent must inherit an active root and cannot spawn descendants'; end if;
 	if (select count(*) from agent_subagents where parent_run_id=parent.id)>=16
 		or (select count(*) from agent_subagents s join agent_runs r on r.id=s.child_run_id

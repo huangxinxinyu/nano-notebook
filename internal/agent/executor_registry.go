@@ -26,9 +26,22 @@ type ResolvedExecution struct {
 	Definition   agentcatalog.Definition
 	ModelPolicy  agentcatalog.ModelPolicy
 	ModelContext agentcatalog.ResolvedModelContextPolicy
-	Executor     DefinitionExecutor
-	Capability   agentcatalog.ExecutorCapability
-	Skills       []skillcatalog.SkillVersion
+	// SubagentModelPolicy is set when the Definition runs its runtime
+	// subagents on a different Model Policy.
+	SubagentModelPolicy *agentcatalog.ModelPolicy
+	Executor            DefinitionExecutor
+	Capability          agentcatalog.ExecutorCapability
+	Skills              []skillcatalog.SkillVersion
+}
+
+// RunModelPolicy is the Model Policy a Run of this Definition is pinned to:
+// a runtime subagent runs on the subagent Model Policy when the Definition
+// declares one, every other Run on the Definition's own Model Policy.
+func (r ResolvedExecution) RunModelPolicy(subagent bool) agentcatalog.ModelPolicy {
+	if subagent && r.SubagentModelPolicy != nil {
+		return *r.SubagentModelPolicy
+	}
+	return r.ModelPolicy
 }
 
 type ExecutorRegistry struct {
@@ -133,6 +146,17 @@ func (r *ExecutorRegistry) Resolve(reference agentcatalog.Reference) (ResolvedEx
 	if err != nil {
 		return ResolvedExecution{}, err
 	}
+	var subagentPolicy *agentcatalog.ModelPolicy
+	if definition.SubagentModelPolicy != nil {
+		value, ok := r.catalog.ResolveModelPolicy(*definition.SubagentModelPolicy)
+		if !ok {
+			return ResolvedExecution{}, fmt.Errorf("Agent Definition %s has no subagent Model Policy", reference)
+		}
+		if _, err := r.catalog.ResolveModelContextPolicy(value.Reference()); err != nil {
+			return ResolvedExecution{}, err
+		}
+		subagentPolicy = &value
+	}
 	resolvedSkills := make([]skillcatalog.SkillVersion, 0, len(definition.Skills))
 	for _, reference := range definition.Skills {
 		skill, ok := r.skills.Resolve(reference.Identity, reference.Version)
@@ -142,7 +166,7 @@ func (r *ExecutorRegistry) Resolve(reference agentcatalog.Reference) (ResolvedEx
 		resolvedSkills = append(resolvedSkills, skill)
 	}
 	return ResolvedExecution{
-		Definition: definition, ModelPolicy: policy, ModelContext: modelContext, Executor: registration.Executor,
+		Definition: definition, ModelPolicy: policy, ModelContext: modelContext, SubagentModelPolicy: subagentPolicy, Executor: registration.Executor,
 		Capability: cloneExecutorCapability(registration.Capability), Skills: resolvedSkills,
 	}, nil
 }

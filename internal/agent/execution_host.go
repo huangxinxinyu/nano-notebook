@@ -35,13 +35,15 @@ func (h *AgentExecutionHost) ExecuteAttempt(ctx context.Context, attempt Attempt
 	var policyVersion *int
 	var role *AgentRole
 	var executorVersion *string
+	var subagent bool
 	if err := h.pool.QueryRow(ctx, `
 		select runtime_kind,definition_identity,definition_version,definition_sha256,executor_identity,
-			model_policy_identity,model_policy_version,model_policy_sha256,provider_model,agent_role,executor_version
+			model_policy_identity,model_policy_version,model_policy_sha256,provider_model,agent_role,executor_version,
+			exists(select 1 from agent_subagents where child_run_id=agent_runs.id)
 		from agent_runs where id=$1
 	`, attempt.RunID).Scan(
 		&runtimeKind, &definitionIdentity, &definitionVersion, &definitionSHA256, &executorIdentity,
-		&policyIdentity, &policyVersion, &policySHA256, &providerModel, &role, &executorVersion,
+		&policyIdentity, &policyVersion, &policySHA256, &providerModel, &role, &executorVersion, &subagent,
 	); err != nil {
 		return ClassifyAttempt(err, context.Cause(ctx))
 	}
@@ -54,6 +56,7 @@ func (h *AgentExecutionHost) ExecuteAttempt(ctx context.Context, attempt Attempt
 		pinned.modelPolicy = agentcatalog.Reference{Identity: *policyIdentity, Version: *policyVersion}
 		pinned.modelPolicySHA256 = *policySHA256
 		pinned.providerModel = *providerModel
+		pinned.subagent = subagent
 	} else if runtimeKind == "legacy_role" && role != nil && executorVersion != nil {
 		pinned.legacyRole = *role
 		pinned.legacyExecutorVersion = *executorVersion
@@ -73,6 +76,7 @@ type pinnedExecution struct {
 	modelPolicy           agentcatalog.Reference
 	modelPolicySHA256     string
 	providerModel         string
+	subagent              bool
 	legacyRole            AgentRole
 	legacyExecutorVersion string
 }
@@ -87,9 +91,10 @@ func (h *AgentExecutionHost) resolvePinnedExecution(pinned pinnedExecution) (Def
 		if err != nil {
 			return nil, err
 		}
+		policy := resolved.RunModelPolicy(pinned.subagent)
 		if resolved.Definition.SHA256 != pinned.definitionSHA256 || resolved.Definition.Executor != pinned.executorIdentity ||
-			resolved.ModelPolicy.Reference() != pinned.modelPolicy || resolved.ModelPolicy.SHA256 != pinned.modelPolicySHA256 ||
-			resolved.ModelPolicy.ProviderModel != pinned.providerModel {
+			policy.Reference() != pinned.modelPolicy || policy.SHA256 != pinned.modelPolicySHA256 ||
+			policy.ProviderModel != pinned.providerModel {
 			return nil, fmt.Errorf("configured Agent Run pin mismatch for %s", pinned.definition)
 		}
 		return resolved.Executor, nil

@@ -204,7 +204,8 @@ def process_record(root_run_ids):
         "'started',extract(epoch from started_at),'finished',extract(epoch from finished_at)) order by id),'[]'::json) from runs),"
         "'actions',(select coalesce(json_agg(json_build_object('run_id',p.run_id,'decision_no',p.decision_no,"
         "'name',a.value->>'name','input',a.value->'input','status',r.payload->>'status',"
-        "'output_status',r.payload->'output'->>'status') order by p.run_id,p.sequence_no,(a.value->>'index')::int),'[]'::json) "
+        "'output_status',r.payload->'output'->>'status',"
+        "'error_code',coalesce(r.payload->>'error_code',r.payload->'error'->>'code')) order by p.run_id,p.sequence_no,(a.value->>'index')::int),'[]'::json) "
         "from agent_run_checkpoints p cross join lateral jsonb_array_elements(p.payload->'actions') a "
         "left join agent_run_checkpoints r on r.run_id=p.run_id and r.kind='action_result' "
         "and r.action_id=a.value->>'action_id' "
@@ -236,6 +237,8 @@ NEAR_REPEAT_JACCARD = 0.8
 LOOP_EXACT_REPEATS = 2
 LOOP_NEAR_REPEATS = 3
 LOOP_ERROR_STREAK = 3
+WORKSPACE_READS = {"read_research_file", "list_research_files", "assemble_research_report"}
+WORKSPACE_WRITES = {"write_research_file", "edit_research_file"}
 
 
 def process_signals(record):
@@ -245,6 +248,9 @@ def process_signals(record):
     same Run. A near repeat has the same name and >=80% term overlap with an
     earlier call of that Run (e.g. a reworded search). Cross-Run duplicates are
     counted separately: a child re-reading what a sibling already read.
+    Reading a workspace file or assembling the report again after a write is
+    not a repeat: the input is the same but the content it returns changed.
+    Blocked repeats are calls the Research duplicate guard refused to run.
     """
     trees = record["trees"]
     runs = record["runs"]
@@ -255,27 +261,31 @@ def process_signals(record):
     previous_run = None
     seen_trial = set()
     seen_run, terms_run = set(), []
+    workspace_version = 0
     by_name = {}
     claims = {"status": {}, "stance": {}}
     for action in record["actions"]:
         if action["run_id"] != previous_run:
-            previous_run, seen_run, terms_run, streak = action["run_id"], set(), [], 0
-        key = (action["name"], json.dumps(action["input"], sort_keys=True, ensure_ascii=False))
+            previous_run, seen_run, terms_run, streak, workspace_version = action["run_id"], set(), [], 0, 0
+        key = (action["name"], json.dumps(action["input"], sort_keys=True, ensure_ascii=False),
+               workspace_version if action["name"] in WORKSPACE_READS else None)
         terms = _terms(action["input"])
         if key in seen_run:
             exact += 1
         else:
             if key in seen_trial:
                 cross_run += 1
-            if terms and any(name == action["name"] and earlier
+            if terms and any((name, version) == (action["name"], key[2]) and earlier
                              and len(terms & earlier) / len(terms | earlier) >= NEAR_REPEAT_JACCARD
-                             for name, earlier in terms_run):
+                             for name, version, earlier in terms_run):
                 near += 1
         seen_run.add(key)
         seen_trial.add(key)
-        terms_run.append((action["name"], terms))
+        terms_run.append((action["name"], key[2], terms))
         streak = streak + 1 if action["status"] == "domain_error" else 0
         max_streak = max(max_streak, streak)
+        if action["name"] in WORKSPACE_WRITES:
+            workspace_version += 1
         by_name[action["name"]] = by_name.get(action["name"], 0) + 1
         if action["name"] == "record_claim":
             status = action["output_status"] or "unrecorded"
@@ -293,6 +303,7 @@ def process_signals(record):
         "actions_by_name": dict(sorted(by_name.items())),
         "domain_errors": sum(action["status"] == "domain_error" for action in record["actions"]),
         "exact_repeats": exact, "near_repeats": near, "cross_run_repeats": cross_run,
+        "blocked_repeats": sum(action.get("error_code") == "research_duplicate_action" for action in record["actions"]),
         "max_error_streak": max_streak,
         "suspected_loop": exact >= LOOP_EXACT_REPEATS or near >= LOOP_NEAR_REPEATS or max_streak >= LOOP_ERROR_STREAK,
         "claims": claims,

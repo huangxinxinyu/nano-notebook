@@ -557,7 +557,7 @@ func main() {
 	searchTextTool := agent.NewSearchTextAction(sourceText)
 	readSourceTool := agent.NewReadSourceAction(sourceText)
 	researchURLTools := agent.NewVersionedResearchURLActions(researchURLReader, webReaderAdapter, webReaderAdapter)
-	readURLTool := agent.NewResearchDeduplicatingAction(db.Pool(), researchURLTools[0])
+	readURLTool := agent.NewResearchReplayingAction(db.Pool(), researchURLTools[0])
 	readDocumentPagesTool := researchURLTools[1]
 	saveURLAsSourceTool := agent.NewSaveURLAsSourceAction(researchsource.NewService(db.Pool(), webReaderAdapter, sourceObjects))
 	workspaceTools, err := agent.NewResearchWorkspaceActions(db.Pool(), workspaceObjects)
