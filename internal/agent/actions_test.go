@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/huangxinxinyu/nano-notebook/internal/agentcatalog"
 	"github.com/huangxinxinyu/nano-notebook/internal/agentobs"
 	"github.com/huangxinxinyu/nano-notebook/internal/models"
 )
@@ -215,8 +216,14 @@ func countTraceEvents(records []agentobs.Record, name string) int {
 }
 
 func TestResearchCompletionActionRegisters(t *testing.T) {
-	// The worker exits at startup when any built-in Action fails registration.
+	// The worker exits at startup when any built-in Action fails registration,
+	// and it registers complete_research in both registries.
 	if _, err := NewActionRegistry(&completeResearchAction{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewMCPToolRegistry(MCPToolRegistration{
+		Action: &completeResearchAction{}, Scheduling: agentcatalog.ToolOrderedSync, CrashReplaySafe: true,
+	}); err != nil {
 		t.Fatal(err)
 	}
 }
