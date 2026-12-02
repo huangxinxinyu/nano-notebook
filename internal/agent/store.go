@@ -1002,7 +1002,7 @@ func (s *Store) FinalizeConfiguredChatOwnership(ctx context.Context, runID strin
 
 func (s *Store) CreateQueued(ctx context.Context, runID, userID, chatID, inputMessageID, model, promptVersion, timeZone string, config RunConfig) error {
 	if config.ID == "" {
-		config.ID = "nano-interactive-v1"
+		config.ID = DefaultConfigurationID
 	}
 	if config.ExecutorVersion == "" {
 		config.ExecutorVersion = "leader-executor-v1"

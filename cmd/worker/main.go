@@ -1103,7 +1103,7 @@ func loadWorkerConfig() (workerConfig, error) {
 	}
 	config := workerConfig{
 		DatabaseURL:             env("NANO_DATABASE_URL", "postgres://nano:nano@localhost:55432/nano?sslmode=disable"),
-		AgentConfigurationID:    env("NANO_AGENT_CONFIGURATION_ID", "nano-interactive-v1"),
+		AgentConfigurationID:    env("NANO_AGENT_CONFIGURATION_ID", agent.DefaultConfigurationID),
 		AgentRelease:            agentRelease,
 		LeaderModel:             env("NANO_CHAT_MODEL", agent.DefaultModel),
 		ResearchModel:           env("NANO_RESEARCH_MODEL", env("NANO_CHAT_MODEL", agent.DefaultModel)),

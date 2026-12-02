@@ -76,3 +76,19 @@ func mustTestPromptSet(t *testing.T) AgentPromptSet {
 	}
 	return set
 }
+
+// Production databases keep every registered Agent Configuration Set and
+// refuse a different hash under the same ID, so a content change that keeps
+// DefaultConfigurationID passes CI on a fresh database and then crashes the
+// deploy. Pin the hash here: when it changes, bump DefaultConfigurationID too.
+func TestDefaultConfigurationIDPinsItsContent(t *testing.T) {
+	const pinnedID = "nano-interactive-v2"
+	const pinnedSHA256 = "b660bb17926a4aff4342cfac29e267bcc6be75e449829b306194d72270d75b64"
+	set, err := DefaultAgentConfigurationSet(DefaultConfigurationID, DefaultModel, DefaultModel, DefaultRunConfig(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if DefaultConfigurationID != pinnedID || set.SHA256 != pinnedSHA256 {
+		t.Fatalf("default Agent Configuration Set is %s with hash %s, pinned %s with hash %s; content changes need a new DefaultConfigurationID, then update both pins", DefaultConfigurationID, set.SHA256, pinnedID, pinnedSHA256)
+	}
+}

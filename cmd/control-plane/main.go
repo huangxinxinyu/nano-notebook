@@ -248,7 +248,7 @@ func loadControlPlaneConfig() (controlPlaneConfig, error) {
 		CookieSecure: os.Getenv("NANO_COOKIE_SECURE") == "true", Version: env("NANO_VERSION", "dev"),
 		DefaultModel:         env("NANO_CHAT_MODEL", agent.DefaultModel),
 		ResearchModel:        env("NANO_RESEARCH_MODEL", env("NANO_CHAT_MODEL", agent.DefaultModel)),
-		AgentConfigurationID: env("NANO_AGENT_CONFIGURATION_ID", "nano-interactive-v1"),
+		AgentConfigurationID: env("NANO_AGENT_CONFIGURATION_ID", agent.DefaultConfigurationID),
 		AgentRelease:         agentRelease,
 		SourceS3: objectstore.S3Config{
 			Endpoint:        env("NANO_SOURCE_S3_ENDPOINT", "127.0.0.1:59000"),

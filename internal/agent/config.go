@@ -16,7 +16,7 @@ type RunConfig struct {
 
 func DefaultRunConfig(id string) RunConfig {
 	if id == "" {
-		id = "nano-interactive-v1"
+		id = DefaultConfigurationID
 	}
 	return RunConfig{
 		ID: id, ExecutorVersion: "leader-executor-v1", ActionDecisionLimit: 4, FinalDecisionLimit: 1,
