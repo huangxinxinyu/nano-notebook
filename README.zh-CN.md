@@ -12,7 +12,8 @@ Nano Notebook 专注于严谨的、以证据为依据的研究,而不是通用�
 - **私有的、以证据为依据的 Chat** — 每一个回答都严格基于你在 Notebook 中选定的 Source。行内 Citation(引用)会将关键论断链接到其支撑证据。
 - **Studio 产物生成** — 从你选定的一组 Source 出发,生成一份 Notebook 内共享的产物(Studio Output):Report(报告)、Flashcards(记忆卡片组)、Mind Map(思维导图)或 Data Table(数据表)四种类型之一。这里的"有依据"是结构性强制的,不只是靠 Prompt 约束:产物中的每一个 section、卡片、节点或行都必须引用来自一个不可变、已固定(pinned)的 Evidence Set 中的 Source ID,一旦被引用的 Source 在此之后发生变化或不再属于该集合,生成会直接被拒绝。与 Chat 不同,Studio Output 是对所有 Notebook 成员可见的共享产物,通过与其他功能相同的持久化 Agent/job 流水线生成,并通过 SSE 向客户端实时推送生成进度。
 - **可持久化的 Research Agent** — 支持多步、只读的 Agent 运行(Agent Run),即使刷新页面也不会丢失进度;可以随时停止、重试,或离开页面后继续。这种持久性依赖 Checkpoint(检查点)机制来实现:运行时只在一个 Action Proposal(行动提案)、一个已完成的 Action Result(行动结果)或一个 Final Draft(最终草稿)被接受之后才写入 Checkpoint,每个 Checkpoint 由一个稳定的标识 key 和内容的 SHA-256 规范化哈希唯一确定。Checkpoint 的写入是幂等的:即使在"数据库已提交"和"确认已收到"之间发生崩溃,系统也会通过重新比对哈希来判断状态,而不是重复插入;恢复运行时会直接从第一个尚未被接受的步骤继续。
-- **运行时研究子 Agent** — 主研究 Agent 通过 `spawn_agent` 自行确定任务。子 Agent 继承主 Agent 固定的模型、工具、Skill 和证据范围，共享预算与截止时间，拥有独立的上下文、TODO 和工作文件。主 Agent 可以继续工作，通过 `list_agents` 或 `wait_agent` 获取终态结果；等待时会释放 worker。结果保存在 PostgreSQL 中，以工具结果返回。子 Agent 不能创建下一层 Agent，也不能互相发消息。
+- **运行时研究子 Agent** — 主研究 Agent 通过 `spawn_agent` 自行确定任务。子 Agent 继承主 Agent 固定的模型、工具、Skill 和证据范围，共享预算与截止时间，拥有独立的上下文、TODO 和工作文件。主 Agent 可以继续工作，通过 `list_agents` 或 `wait_agent` 获取终态结果；等待时会释放 worker。结果保存在 PostgreSQL 中，以工具结果返回。子 Agent 不能创建下一层 Agent，也不能互相发消息。每次 Research Run 最多 16 个子 Agent、3 个 scout。
+- **有计划、逐条核对论断的 Research** — Planner 会先用网页搜索做侦察，必要时通过 `request_user_input` 向成员追问澄清问题，再确定研究计划。长文档交给专门的 reader 子 Agent 阅读。发现以 claim card 记录，其中的引文和数字会对照 Source 原文核对；未通过核对的卡片会重试，仍不通过则丢弃。报告组装时会标出读过但未引用的 Source 和未被引用的论断。成员可以对运行中的 Agent 发送引导消息，Agent 会在下一次决策时收到。
 - **研究用 Python 沙箱** — 研究 Agent 可以调用 `run_python` 做计算和表格分析。每次调用都在一个全新的、禁止联网的 E2B 微型虚拟机中运行，沙箱里没有任何 Nano 凭证，只拿到指定的工作区文件。程序写到 `output/` 的文本文件会作为 `data/` 工作区文件存入 checkpoint，崩溃回放后状态一致。未设置 `NANO_E2B_API_KEY` 时该工具对模型隐藏。
 - **Prompt Catalog 与版本化(Prompt Versioning)** — 每一条面向模型的指令都是一个不可变的 `PromptVersion`(由 identity、version、contract、content 组成,并以内容的 SHA-256 做内容寻址)。一旦某个版本被某次 Agent Run 采用,数据库层面就会拒绝对它的任何修改或删除,同时该次运行实际使用的版本会被固定记录下来——这样即便 Prompt 在持续演进,每一次运行的行为依然可复现、可审计。 当前提示词位于 `internal/promptcatalog/prompts`，历史版本和旧资料发现 Agent 的提示词位于 `internal/promptcatalog/archive/prompts`，仍可供绑定旧版本的运行恢复使用。
 - **带角色的 Notebook 共享** — 邀请 Viewer(查看者)和 Editor(编辑者),权限模型类似企业级产品。Source 是共享的,但每个成员的 Chat 历史相互独立、保持私密。
@@ -22,9 +23,11 @@ Nano Notebook 专注于严谨的、以证据为依据的研究,而不是通用�
 
 | 层 | 技术 |
 | --- | --- |
-| 后端 | Go,模块化单体架构,配合 PostgreSQL、MinIO、Qdrant |
+| 后端 | Go,模块化单体架构,配合 PostgreSQL、Qdrant、Kafka、ClickHouse、Redis |
+| 对象存储 | S3 兼容:本地用 SeaweedFS,生产用 AWS S3 |
 | 前端 | React 19、TypeScript、Vite、Tailwind CSS 4、shadcn/ui |
-| 模型网关 | Bifrost(OpenAI / Gemini / Qwen) |
+| 模型网关 | Bifrost —— 经 DashScope 调用 Qwen 和 DeepSeek V4,Gemini embedding,Cohere rerank |
+| CI/CD | GitHub Actions、Amazon ECR、EC2 |
 | 可观测性 | Durable Agent Trace(自研 Collector)、OpenTelemetry(Trace)、Prometheus + Grafana(Metrics) |
 
 ## 可观测性(Observability)
@@ -48,20 +51,20 @@ Nano 提供三个可观测性平面,分别回答三个不同的问题:"这一次
   - **延迟** — 将请求耗时拆分为多个阶段(排队等待、模型调用、工具执行、检索、端到端),便于把一次慢请求定位到具体的责任阶段
   - **内存 / goroutine 泄漏检测** — 对进程的实时堆内存和 goroutine 数量设置运行时指标和告警,让泄漏在告警阶段就被发现,而不是等到 OOM 崩溃
 
-本地和生产两套 Compose 环境都将 Prometheus 和 Grafana 作为标准拓扑的一部分预先配置好,无需额外的安装步骤。本地开发时,`make start` 会随其他服务一起启动它们,看板地址为 `http://localhost:53000`。
+本地 Compose 环境将 Jaeger、Prometheus 和 Grafana 作为标准拓扑的一部分预先配置好:`make start` 会随其他服务一起启动它们,看板地址为 `http://localhost:53000`。生产环境运行的是不含这三者的精简栈(`OTEL_TRACES_EXPORTER=none`),Durable Agent Trace 不受影响;如需恢复,在其上叠加 `infra/compose/compose.prod.full.yaml`。
 
 ## 快速开始
 
 ### 前置依赖
 
-- Go 1.25+
+- Go 1.26.4+
 - Node.js 22+
 - Docker
 
 ### 环境搭建
 
 ```bash
-# 引导依赖服务(PostgreSQL、Kafka、ClickHouse、MinIO、Qdrant、Bifrost 等)
+# 引导依赖服务(PostgreSQL、Kafka、ClickHouse、SeaweedFS、Qdrant、Bifrost 等)
 make bootstrap
 
 # 执行数据库迁移并写入种子数据
@@ -80,7 +83,17 @@ make reset      # 重置到干净状态
 make health     # 检查服务健康状况
 make test-go    # 运行 Go 测试
 make test-web   # 运行前端测试
+make test-eval-scripts  # 运行 agent/RAG 评测脚本的测试
+make ci-changes # 预览当前分支会触发哪些 CI 套件和服务部署
 ```
+
+Web Reader、Document Renderer 和 Source Map Parser 各有对应的 `make test-*` 命令。
+
+## CI 与部署
+
+- **CI**(`.github/workflows/ci.yml`)— `scripts/ci-changes` 把一段提交范围映射到测试套件(Go、Web、Web Reader、Document Renderer、Source Map Parser、Eval Scripts)。每个套件只在相关代码改动时运行,统一汇总到一个 `CI passed` 检查。Go 服务按 `go list -deps` 计算依赖,共享包的改动会选中所有链接它的服务。
+- **部署**(`.github/workflows/deploy.yml`)— push 到 `main` 后等待 CI 通过,只重新部署自上次*成功*部署以来有改动的服务。有改动的镜像重新构建并推送到 ECR,未改动的直接从已部署的提交重新打 tag。`infra/compose` 或 workflow 本身的改动会触发全量部署。EC2 主机只在部署时启动,部署结束后关停。
+- **生产环境** — `infra/compose/compose.prod.yaml` 通过 EC2 实例角色访问 AWS S3(`NANO_S3_CREDENTIALS=aws`),Kafka 只有一个 broker。`infra/aws/setup-s3` 负责创建 bucket、CORS 规则和实例角色。
 
 ## 项目结构
 
@@ -90,7 +103,7 @@ internal/       Go 模块 —— Agent、Chat、Source、Retrieval、Notebook、
 web/            React + TypeScript 单页应用
 docs/           产品调研、技术架构与 sprint runbook
 infra/          基础设施定义
-evals/          评测用例与评测框架
+evals/          评测用例与评测框架(由 scripts/agent-eval 驱动)
 scripts/        引导、迁移与运维脚本
 ```
 
