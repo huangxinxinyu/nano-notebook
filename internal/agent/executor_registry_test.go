@@ -260,3 +260,42 @@ func leaderExecutorCapability(tools map[string]bool) agentcatalog.ExecutorCapabi
 		MaxChildren: 1, MemberVisible: true, CanPublish: true,
 	}
 }
+
+func TestExecutionHostPinsResearchExecutor49RootToProAndSubagentsToFlash(t *testing.T) {
+	legacy, err := NewRoleRegistry(
+		RoleRegistration{Role: RoleLeader, ExecutorVersion: "leader-v1", Executor: noopRoleExecutor{}},
+		RoleRegistration{Role: RoleResearch, ExecutorVersion: "research-v1", Executor: noopRoleExecutor{}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := &AgentExecutionHost{legacyRegistry: legacy, configuredRegistry: newTestExecutorRegistry(t)}
+	catalog, _ := agentcatalog.LoadEmbedded()
+	definition, _ := catalog.ResolveDefinition(agentcatalog.MustParseReference("research.executor@49"))
+	pro, _ := catalog.ResolveModelPolicy(agentcatalog.MustParseReference("agent.deep-research-deepseek@3"))
+	flash, _ := catalog.ResolveModelPolicy(agentcatalog.MustParseReference("agent.deep-research-deepseek-flash@3"))
+	pin := func(policy agentcatalog.ModelPolicy, subagent bool) error {
+		_, err := host.resolvePinnedExecution(pinnedExecution{
+			runtimeKind: "configured", definition: definition.Reference(), definitionSHA256: definition.SHA256,
+			executorIdentity: definition.Executor, modelPolicy: policy.Reference(), modelPolicySHA256: policy.SHA256,
+			providerModel: policy.ProviderModel, subagent: subagent,
+		})
+		return err
+	}
+	if err := pin(pro, false); err != nil {
+		t.Fatalf("Pro root: %v", err)
+	}
+	if err := pin(flash, true); err != nil {
+		t.Fatalf("Flash subagent: %v", err)
+	}
+	if err := pin(flash, false); err == nil || !strings.Contains(err.Error(), "pin mismatch") {
+		t.Fatalf("Flash root err=%v", err)
+	}
+	if err := pin(pro, true); err == nil || !strings.Contains(err.Error(), "pin mismatch") {
+		t.Fatalf("Pro subagent err=%v", err)
+	}
+	inherited, err := newTestExecutorRegistry(t).Resolve(agentcatalog.MustParseReference("research.executor@48"))
+	if err != nil || inherited.RunModelPolicy(true) != inherited.ModelPolicy {
+		t.Fatalf("executor@48 subagents must inherit its model: %+v err=%v", inherited.SubagentModelPolicy, err)
+	}
+}

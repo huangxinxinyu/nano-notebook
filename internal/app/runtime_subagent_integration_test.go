@@ -551,3 +551,38 @@ func TestRuntimeSubagentTotalEndsInACapacityResult(t *testing.T) {
 		}
 	}
 }
+
+func TestRuntimeSubagentRunsOnTheDefinitionsSubagentModelPolicy(t *testing.T) {
+	api := newTestAPI(t)
+	parent, _, _, _ := admitResearchExecutionForRelease(t, api, "subagent-model@example.com", "nano.drb@1")
+	runtime, err := agent.NewResearchRuntime(api.db.Pool(), promptcatalog.MustLoadEmbedded())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	execution, err := runtime.Load(ctx, attemptFromClaim(parent))
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, ok := agentcatalog.MustLoadEmbedded().ResolveDefinition(agentcatalog.MustParseReference("research.executor@49"))
+	if !ok {
+		t.Fatal("missing definition")
+	}
+	sink := &capturingDirectTraceSink{}
+	runtime.WithTraceSink(sink)
+	f := runtimeSubagentFixture{sink: sink, api: api, parent: parent, runtime: runtime, execution: execution, definition: definition, tools: map[string]agent.Action{}}
+	for _, registration := range agent.NewRuntimeSubagentToolRegistrations(api.db.Pool(), sink) {
+		f.tools[registration.Action.Definition().Name] = registration.Action
+	}
+	child, err := runtime.Load(ctx, attemptFromClaim(f.claimChild(t, f.spawn(t))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if execution.Model != "openrouter/deepseek/deepseek-v4-pro" || execution.ModelContext.Policy.Identity != "agent.deep-research-deepseek-v4-pro" {
+		t.Fatalf("root model=%s context=%s", execution.Model, execution.ModelContext.Policy.Identity)
+	}
+	if child.Model != "openrouter/deepseek/deepseek-v4-flash" || child.ModelContext.Policy.Identity != "agent.deep-research-deepseek-v4-flash" ||
+		child.ModelContext.Capability.ProviderModel != child.Model || child.AgentConfigID != execution.AgentConfigID || child.ParentRunID != parent.RunID {
+		t.Fatalf("child=%+v", child)
+	}
+}

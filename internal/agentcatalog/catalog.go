@@ -100,20 +100,24 @@ type DelegationMetadata struct {
 }
 
 type Definition struct {
-	Identity    string               `json:"identity"`
-	Version     int                  `json:"version"`
-	Executor    string               `json:"executor"`
-	ModelPolicy Reference            `json:"model_policy"`
-	Prompts     map[string]Reference `json:"prompts"`
-	Contracts   ContractBindings     `json:"contracts"`
-	Skills      []Reference          `json:"skills,omitempty"`
-	Tools       []string             `json:"tools"`
-	Children    []Reference          `json:"children"`
-	Limits      Limits               `json:"limits"`
-	Delegation  *DelegationMetadata  `json:"delegation,omitempty"`
-	SHA256      string               `json:"-"`
-	SourcePath  string               `json:"-"`
-	Archived    bool                 `json:"-"`
+	Identity    string    `json:"identity"`
+	Version     int       `json:"version"`
+	Executor    string    `json:"executor"`
+	ModelPolicy Reference `json:"model_policy"`
+	// SubagentModelPolicy, when set, is the Model Policy of the runtime
+	// subagents (scouts, readers, spawn_agent children) this Definition's
+	// Runs create; without it they inherit ModelPolicy.
+	SubagentModelPolicy *Reference           `json:"subagent_model_policy,omitempty"`
+	Prompts             map[string]Reference `json:"prompts"`
+	Contracts           ContractBindings     `json:"contracts"`
+	Skills              []Reference          `json:"skills,omitempty"`
+	Tools               []string             `json:"tools"`
+	Children            []Reference          `json:"children"`
+	Limits              Limits               `json:"limits"`
+	Delegation          *DelegationMetadata  `json:"delegation,omitempty"`
+	SHA256              string               `json:"-"`
+	SourcePath          string               `json:"-"`
+	Archived            bool                 `json:"-"`
 }
 
 func (d Definition) Reference() Reference {
@@ -566,6 +570,11 @@ func (c Catalog) validateReferences() error {
 		if _, ok := c.modelPolicies[definition.ModelPolicy]; !ok {
 			return fmt.Errorf("definition %s references missing model policy %s", reference, definition.ModelPolicy)
 		}
+		if subagent := definition.SubagentModelPolicy; subagent != nil {
+			if _, ok := c.modelPolicies[*subagent]; !ok {
+				return fmt.Errorf("definition %s references missing subagent model policy %s", reference, *subagent)
+			}
+		}
 		for _, contract := range []Reference{definition.Contracts.Input, definition.Contracts.Result} {
 			if _, ok := c.contracts[contract]; !ok {
 				return fmt.Errorf("definition %s references missing contract %s", reference, contract)
@@ -638,6 +647,9 @@ func (c Catalog) validateTopology(reference Reference, ancestors map[Reference]b
 func validateDefinition(value Definition) error {
 	if !validIdentifier(value.Identity) || value.Version < 1 || !validName(value.Executor) || validateReference(value.ModelPolicy) != nil {
 		return errors.New("invalid identity, version, executor, or model policy")
+	}
+	if value.SubagentModelPolicy != nil && validateReference(*value.SubagentModelPolicy) != nil {
+		return errors.New("invalid subagent model policy")
 	}
 	if len(value.Prompts) == 0 || len(value.Tools) == 0 || len(value.Children) > 1 {
 		return errors.New("definition must bind prompts and tools and at most one child")
