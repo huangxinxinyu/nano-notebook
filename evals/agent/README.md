@@ -62,6 +62,22 @@ failed setup only after checking that its Sources are terminal and no Chat
 message/Agent trial was admitted. The original preparation reservation and
 recovery record remain on disk. It cannot replace failed Agent outputs.
 
+## Process metrics
+
+After each observation the runner stores `process/<task>-<n>.json`, read from the
+local database: model calls, Actions, input/cached/output tokens of every Agent
+tree the trial used, wall time, and the Action trail. From it, deterministic
+signals are computed: exact repeats (same Action name and input in one Run), near
+repeats (same name, >=80% term overlap in one Run, e.g. a reworded search),
+cross-Run repeats, the longest domain-error streak, a suspected-loop flag, and
+claim-card counts by verification status and stance. `experiment.py process
+--out <dir>` backfills these for already observed trials while the database
+still holds their Runs.
+
+These metrics never change a trial's pass/fail. The report lists per-task medians
+of cost and sums of repeat/loop counts so releases can be compared on cost and
+looping, not only on quality. Thresholds are in `experiment.py`.
+
 ## Binary grading
 
 Each trial passes only if it produces the requested deliverable, all task-specific
@@ -77,9 +93,10 @@ review rather than silently truncating evidence. These model judgments are not
 human ground truth. Review representative positive/negative and ambiguous
 judgments before interpreting the report; document any adjudication separately.
 
-The public report contains only aggregate rates and per-task pass/fail outcomes.
-Underlying answers and grading evidence are retained for reproducibility, without
-building a Trace UI, cost dashboard or failure-analysis product.
+The public report contains aggregate rates, per-task pass/fail outcomes and the
+non-gating process table. Underlying answers and grading evidence are retained for
+reproducibility, without building a Trace UI, cost dashboard or failure-analysis
+product.
 
 For N tasks with c_i successes out of five:
 
