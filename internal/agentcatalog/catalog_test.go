@@ -13,7 +13,7 @@ func TestEmbeddedCatalogContainsSprint11ProductionAgents(t *testing.T) {
 		t.Fatal(err)
 	}
 	definitions := catalog.Definitions()
-	if got, want := len(definitions), 79; got != want {
+	if got, want := len(definitions), 86; got != want {
 		t.Fatalf("definitions=%d want=%d", got, want)
 	}
 	want := map[string]struct {
@@ -338,6 +338,34 @@ func TestEmbeddedCatalogContainsSprint11ProductionAgents(t *testing.T) {
 			executor: "studio_structured_output", model: "agent.studio-default@3",
 			tools: []string{"search_evidence"},
 		},
+		"chat.leader@10": {
+			executor: "chat_leader", model: "agent.chat-default@4",
+			tools: []string{"calculate", "current_time", "discover_sources", "read_source", "rewrite_todo_list", "search_evidence", "search_text", "update_todo_status"},
+		},
+		"research.planner@18": {
+			executor: "research_planner", model: "agent.deep-research-deepseek@3",
+			tools: []string{"read_skill", "request_user_input", "web_search"},
+		},
+		"research.executor@47": {
+			executor: "research_root", model: "agent.deep-research-deepseek-flash@3",
+			tools: []string{"assemble_research_report", "complete_research", "edit_research_file", "inspect_source", "list_agents", "list_research_files", "read_research_file", "read_skill", "read_source", "read_tool_result", "read_url", "record_claim", "rewrite_todo_list", "run_python", "save_url_as_source", "search_evidence", "search_text", "spawn_agent", "update_todo_status", "wait_agent", "web_search", "write_research_file"},
+		},
+		"studio.report@4": {
+			executor: "studio_structured_output", model: "agent.studio-default@4",
+			tools: []string{"search_evidence"},
+		},
+		"studio.flashcards@4": {
+			executor: "studio_structured_output", model: "agent.studio-default@4",
+			tools: []string{"search_evidence"},
+		},
+		"studio.mind-map@4": {
+			executor: "studio_structured_output", model: "agent.studio-default@4",
+			tools: []string{"search_evidence"},
+		},
+		"studio.data-table@4": {
+			executor: "studio_structured_output", model: "agent.studio-default@4",
+			tools: []string{"search_evidence"},
+		},
 	}
 	for _, definition := range definitions {
 		key := definition.Reference().String()
@@ -362,7 +390,7 @@ func TestEmbeddedCatalogContainsSprint11ProductionAgents(t *testing.T) {
 			t.Fatalf("immutable identity missing for %s: %+v", key, definition)
 		}
 	}
-	if got, want := len(catalog.ModelPolicies()), 19; got != want {
+	if got, want := len(catalog.ModelPolicies()), 23; got != want {
 		t.Fatalf("model policies=%d want=%d", got, want)
 	}
 	if got, want := len(catalog.Contracts()), 12; got != want {

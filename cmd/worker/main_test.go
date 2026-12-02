@@ -370,12 +370,12 @@ func TestModelCallLabelsCoverReleasePinnedModels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	labels := modelCallLabels(catalog, workerConfig{LeaderModel: "aliyun/qwen-plus", ResearchModel: "aliyun/qwen-plus", SourceVisionModel: "gemini/gemini-2.5-flash"})
+	labels := modelCallLabels(catalog, workerConfig{LeaderModel: "openrouter/qwen/qwen-plus", ResearchModel: "openrouter/qwen/qwen-plus", SourceVisionModel: "gemini/gemini-2.5-flash"})
 	want := map[string]bool{}
 	for _, label := range labels {
 		want[label] = true
 	}
-	for _, model := range []string{"aliyun/qwen-plus", "aliyun/deepseek-v4-pro", "aliyun/deepseek-v4-flash", "gemini/gemini-2.5-flash"} {
+	for _, model := range []string{"openrouter/qwen/qwen-plus", "openrouter/deepseek/deepseek-v4-pro", "openrouter/deepseek/deepseek-v4-flash", "gemini/gemini-2.5-flash"} {
 		if !want[model] {
 			t.Fatalf("model call labels %v miss %s", labels, model)
 		}

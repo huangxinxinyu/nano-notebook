@@ -1,0 +1,12 @@
+{
+  "identity": "openrouter.deepseek-v4-pro",
+  "version": 1,
+  "provider_model": "openrouter/deepseek/deepseek-v4-pro",
+  "resolved_model": "deepseek/deepseek-v4-pro",
+  "context_window_tokens": 1024000,
+  "max_input_tokens": 1000000,
+  "max_output_tokens": 384000,
+  "tokenizer_identity": "deepseek-v4",
+  "tokenizer_version": "2026-08",
+  "invocation_mode": "non_thinking"
+}

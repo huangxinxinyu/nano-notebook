@@ -69,13 +69,11 @@ func TestBifrostClientAppliesPerRequestInvocationPolicy(t *testing.T) {
 		var request struct {
 			Temperature         *float64 `json:"temperature"`
 			MaxCompletionTokens int      `json:"max_completion_tokens"`
-			EnableThinking      *bool    `json:"enable_thinking"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Fatal(err)
 		}
-		if request.Temperature == nil || *request.Temperature != 0 || request.MaxCompletionTokens != 321 ||
-			request.EnableThinking == nil || !*request.EnableThinking {
+		if request.Temperature == nil || *request.Temperature != 0 || request.MaxCompletionTokens != 321 {
 			t.Fatalf("invocation request=%+v", request)
 		}
 		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"Done."},"finish_reason":"stop"}]}`))
@@ -83,9 +81,9 @@ func TestBifrostClientAppliesPerRequestInvocationPolicy(t *testing.T) {
 	defer server.Close()
 	temperature := 0.0
 	outcome, err := NewBifrostClient(server.URL, server.Client(), 2048).Decide(context.Background(), ModelRequest{
-		Model: "aliyun/qwen-plus", Messages: []ModelMessage{{Role: RoleUser, Content: "Decide."}},
+		Model: "openrouter/qwen/qwen-plus", Messages: []ModelMessage{{Role: RoleUser, Content: "Decide."}},
 		InvocationPolicy: ModelInvocationPolicy{
-			Temperature: &temperature, MaxOutputTokens: 321, Timeout: 2 * time.Second, EnableThinking: true,
+			Temperature: &temperature, MaxOutputTokens: 321, Timeout: 2 * time.Second,
 		},
 	})
 	if err != nil || outcome.Final == nil || outcome.Final.Text != "Done." {
@@ -93,26 +91,36 @@ func TestBifrostClientAppliesPerRequestInvocationPolicy(t *testing.T) {
 	}
 }
 
-func TestBifrostClientExplicitlyDisablesThinkingByDefault(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var request struct {
-			EnableThinking *bool `json:"enable_thinking"`
+func TestBifrostClientPinsDeepSeekToOneOpenRouterHost(t *testing.T) {
+	for model, wantPin := range map[string]string{
+		"openrouter/deepseek/deepseek-v4-flash": `{"only":["streamlake"],"allow_fallbacks":false}`,
+		"openrouter/deepseek/deepseek-v4-pro":   `{"only":["streamlake"],"allow_fallbacks":false}`,
+		"openrouter/qwen/qwen-plus":             "",
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var request map[string]json.RawMessage
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Fatal(err)
+			}
+			if r.Header.Get("x-bf-passthrough-extra-params") != "true" {
+				t.Fatalf("%s: passthrough header missing", model)
+			}
+			if _, ok := request["enable_thinking"]; ok {
+				t.Fatalf("%s: enable_thinking sent", model)
+			}
+			if got := string(request["provider"]); got != wantPin {
+				t.Fatalf("%s: provider=%s want %s", model, got, wantPin)
+			}
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"Done."},"finish_reason":"stop"}]}`))
+		}))
+		_, err := NewBifrostClient(server.URL, server.Client(), 2048).Decide(context.Background(), ModelRequest{
+			Model: model, Messages: []ModelMessage{{Role: RoleUser, Content: "Decide."}},
+			InvocationPolicy: ModelInvocationPolicy{EnableThinking: true},
+		})
+		server.Close()
+		if err != nil {
+			t.Fatalf("%s: %v", model, err)
 		}
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Fatal(err)
-		}
-		if request.EnableThinking == nil || *request.EnableThinking {
-			t.Fatalf("enable_thinking=%v, want explicit false", request.EnableThinking)
-		}
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"Done."},"finish_reason":"stop"}]}`))
-	}))
-	defer server.Close()
-
-	outcome, err := NewBifrostClient(server.URL, server.Client(), 2048).Decide(context.Background(), ModelRequest{
-		Model: "aliyun/qwen-plus", Messages: []ModelMessage{{Role: RoleUser, Content: "Decide."}},
-	})
-	if err != nil || outcome.Final == nil || outcome.Final.Text != "Done." {
-		t.Fatalf("outcome=%+v err=%v", outcome, err)
 	}
 }
 

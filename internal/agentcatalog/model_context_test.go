@@ -1,6 +1,7 @@
 package agentcatalog
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -284,6 +285,49 @@ func TestReleaseV59CompactsEveryRootAt256K(t *testing.T) {
 			resolved.Policy.KeepRecentTokens != priorResolved.Policy.KeepRecentTokens ||
 			resolved.Capability != priorResolved.Capability || resolved.Budgets.SafeInputTokens != priorResolved.Budgets.SafeInputTokens {
 			t.Fatalf("root %s: context=%+v prior=%+v", root, resolved, priorResolved)
+		}
+	}
+}
+
+func TestReleaseV60RoutesEveryRootThroughOpenRouterWithoutThinking(t *testing.T) {
+	catalog, err := LoadEmbedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, ok := catalog.ResolveRelease(MustParseReference("nano.default@60"))
+	previous, previousOK := catalog.ResolveRelease(MustParseReference("nano.default@59"))
+	if !ok || !previousOK || len(release.Roots) != len(previous.Roots) {
+		t.Fatalf("release=%+v previous=%+v", release, previous)
+	}
+	wantModels := map[string]string{
+		"aliyun/qwen-plus":         "openrouter/qwen/qwen-plus",
+		"aliyun/deepseek-v4-pro":   "openrouter/deepseek/deepseek-v4-pro",
+		"aliyun/deepseek-v4-flash": "openrouter/deepseek/deepseek-v4-flash",
+	}
+	for root, reference := range release.Roots {
+		definition, ok := catalog.ResolveDefinition(reference)
+		prior, priorOK := catalog.ResolveDefinition(previous.Roots[root])
+		if !ok || !priorOK || definition.Version != prior.Version+1 {
+			t.Fatalf("root %s: definition=%+v prior=%+v", root, definition, prior)
+		}
+		policy, policyOK := catalog.ResolveModelPolicy(definition.ModelPolicy)
+		priorPolicy, priorPolicyOK := catalog.ResolveModelPolicy(prior.ModelPolicy)
+		if !policyOK || !priorPolicyOK || policy.ThinkingEnabled() || policy.ProviderModel != wantModels[priorPolicy.ProviderModel] ||
+			policy.MaxOutputTokens != priorPolicy.MaxOutputTokens || policy.TimeoutMS != priorPolicy.TimeoutMS {
+			t.Fatalf("root %s: policy=%+v prior=%+v", root, policy, priorPolicy)
+		}
+		resolved, err := catalog.ResolveModelContextPolicy(definition.ModelPolicy)
+		priorResolved, priorErr := catalog.ResolveModelContextPolicy(prior.ModelPolicy)
+		if err != nil || priorErr != nil {
+			t.Fatalf("root %s: err=%v prior=%v", root, err, priorErr)
+		}
+		if resolved.Capability.InvocationMode != "non_thinking" || resolved.Budgets.CompactionTriggerTokens != priorResolved.Budgets.CompactionTriggerTokens ||
+			resolved.Policy.KeepRecentTokens != priorResolved.Policy.KeepRecentTokens {
+			t.Fatalf("root %s: context=%+v prior=%+v", root, resolved, priorResolved)
+		}
+		definition.Version, definition.ModelPolicy, definition.SHA256, definition.SourcePath = prior.Version, prior.ModelPolicy, prior.SHA256, prior.SourcePath
+		if !reflect.DeepEqual(definition, prior) {
+			t.Fatalf("root %s changed more than its Model Policy", root)
 		}
 	}
 }

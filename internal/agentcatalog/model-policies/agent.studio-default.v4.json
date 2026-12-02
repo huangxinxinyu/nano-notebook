@@ -1,0 +1,8 @@
+{
+  "identity": "agent.studio-default",
+  "version": 4,
+  "provider_model": "openrouter/qwen/qwen-plus",
+  "temperature": 0,
+  "max_output_tokens": 4096,
+  "timeout_ms": 45000
+}

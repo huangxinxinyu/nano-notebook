@@ -75,7 +75,7 @@ def ask(system, payload, gateway, model):
         raise ValueError("depth context too large; explicit review needed, no silent truncation")
     request = urllib.request.Request(gateway.rstrip("/") + "/v1/chat/completions",
         json.dumps({"model": model, "temperature": 0, "max_completion_tokens": 2048,
-                    "enable_thinking": False, "messages": [
+                    "messages": [
                         {"role": "system", "content": system}, {"role": "user", "content": encoded}]}).encode(),
         {"Content-Type": "application/json"})
     with urllib.request.urlopen(request, timeout=240) as response:
