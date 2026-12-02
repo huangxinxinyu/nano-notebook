@@ -63,6 +63,11 @@ func NewServiceWithConcurrency(pool *pgxpool.Pool, queue JobQueue, executor Exec
 	}
 }
 
+// ProcessAvailable runs queued Jobs until the queue is empty and every claimed
+// Attempt has finished. While Attempts run it keeps claiming into free slots
+// every scanInterval: an Attempt has no wall-clock limit, so a Job queued
+// behind a long Research Attempt, such as a reader it spawned or another
+// Member's Chat, must not wait for that Attempt to end.
 func (s *Service) ProcessAvailable(ctx context.Context) (int, error) {
 	type result struct {
 		job jobs.ClaimedJob
@@ -72,20 +77,14 @@ func (s *Service) ProcessAvailable(ctx context.Context) (int, error) {
 	var processErr error
 	results := make(chan result, s.maxConcurrency)
 	inFlight := 0
-	claiming := true
-	for claiming || inFlight > 0 {
-		if ctx.Err() != nil {
-			claiming = false
-		}
-		for claiming && inFlight < s.maxConcurrency && ctx.Err() == nil {
+	for {
+		for inFlight < s.maxConcurrency && ctx.Err() == nil {
 			job, ok, err := s.queue.ClaimNext(ctx)
 			if err != nil {
 				processErr = errors.Join(processErr, err)
-				claiming = false
 				break
 			}
 			if !ok {
-				claiming = false
 				break
 			}
 			processed++
@@ -100,14 +99,19 @@ func (s *Service) ProcessAvailable(ctx context.Context) (int, error) {
 		if inFlight == 0 {
 			break
 		}
-		completed := <-results
-		inFlight--
-		if s.metrics != nil {
-			s.metrics.WorkerInflightAttempts.Dec()
-		}
-		if completed.err != nil {
-			processErr = errors.Join(processErr, completed.err)
-			slog.Error("agent run execution failed", "run_id", completed.job.RunID, "job_id", completed.job.ID, "error", completed.err)
+		rescan := time.NewTimer(s.scanInterval)
+		select {
+		case completed := <-results:
+			rescan.Stop()
+			inFlight--
+			if s.metrics != nil {
+				s.metrics.WorkerInflightAttempts.Dec()
+			}
+			if completed.err != nil {
+				processErr = errors.Join(processErr, completed.err)
+				slog.Error("agent run execution failed", "run_id", completed.job.RunID, "job_id", completed.job.ID, "error", completed.err)
+			}
+		case <-rescan.C:
 		}
 	}
 	return processed, processErr

@@ -72,6 +72,36 @@ func TestAttemptHasNoWallClockDeadline(t *testing.T) {
 	}
 }
 
+func TestJobQueuedDuringALongAttemptStartsWithoutWaitingForIt(t *testing.T) {
+	queue := &recordingQueue{jobs: []jobs.ClaimedJob{{ID: "job_long", RunID: "run_long", LeaseToken: "lease_long"}}, heartbeatOK: true}
+	executor := &gatedExecutor{started: make(chan string, 2), release: map[string]chan struct{}{"run_long": make(chan struct{}), "run_late": make(chan struct{})}}
+	service := NewServiceWithConcurrency(nil, queue, executor, 10*time.Millisecond, 2)
+	done := make(chan error, 1)
+	go func() {
+		_, err := service.ProcessAvailable(context.Background())
+		done <- err
+	}()
+	if run := <-executor.started; run != "run_long" {
+		t.Fatalf("first started %s", run)
+	}
+	queue.mu.Lock()
+	queue.jobs = append(queue.jobs, jobs.ClaimedJob{ID: "job_late", RunID: "run_late", LeaseToken: "lease_late"})
+	queue.mu.Unlock()
+	select {
+	case run := <-executor.started:
+		if run != "run_late" {
+			t.Fatalf("second started %s", run)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("a Job queued during a long Attempt waited for that Attempt to end")
+	}
+	close(executor.release["run_late"])
+	close(executor.release["run_long"])
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestHeartbeatLeaseLossCancelsTheInFlightExecution(t *testing.T) {
 	queue := &recordingQueue{
 		jobs:        []jobs.ClaimedJob{{ID: "job_one", RunID: "run_one", LeaseToken: "lease_one"}},
@@ -242,6 +272,18 @@ type recordingExecutor struct {
 
 func (e *recordingExecutor) ExecuteAttempt(_ context.Context, attempt agent.Attempt) agent.AttemptResolution {
 	e.runIDs = append(e.runIDs, attempt.RunID)
+	return agent.AttemptResolution{Disposition: agent.AttemptCompleted}
+}
+
+// gatedExecutor holds each Attempt until its Run's release channel closes.
+type gatedExecutor struct {
+	started chan string
+	release map[string]chan struct{}
+}
+
+func (e *gatedExecutor) ExecuteAttempt(_ context.Context, attempt agent.Attempt) agent.AttemptResolution {
+	e.started <- attempt.RunID
+	<-e.release[attempt.RunID]
 	return agent.AttemptResolution{Disposition: agent.AttemptCompleted}
 }
 
