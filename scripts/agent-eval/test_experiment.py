@@ -90,6 +90,17 @@ class ExperimentTest(unittest.TestCase):
         for case in suite["cases"]:
             self.assertEqual(bool(case["sources"]), case["category"] != "open")
 
+    def test_v2_adds_only_conflicting_evidence_cases(self):
+        v1 = e.load_suite(e.ROOT / "evals/agent/research-v1.json")
+        v2 = e.load_suite(e.ROOT / "evals/agent/research-v2.json")
+        self.assertEqual(v1["protocol"], v2["protocol"])
+        old = {case["id"]: case for case in v1["cases"]}
+        added = [case["id"] for case in v2["cases"] if case["id"] not in old]
+        self.assertEqual(added, ["compare-self-correction", "open-debate-evidence"])
+        for case in v2["cases"]:
+            if case["id"] in old:
+                self.assertEqual(case, old[case["id"]])
+
     def test_output_files_are_create_only(self):
         import tempfile
         with tempfile.TemporaryDirectory() as folder:
@@ -104,6 +115,53 @@ class ExperimentTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             e.verify_grade_observation({"observation_sha256": e.digest(b"old")}, observation)
         e.verify_grade_observation({"observation_sha256": e.digest(observation)}, observation)
+
+    def test_process_signals_count_repeats_loops_and_claim_stances(self):
+        def act(run, name, value, status="succeeded", output_status=None):
+            return {"run_id": run, "decision_no": 1, "name": name, "input": value,
+                    "status": status, "output_status": output_status}
+        record = {
+            "trees": [{"model_calls": 9, "actions": 8, "input_tokens": 1000, "cached_input_tokens": 200, "output_tokens": 300}],
+            "runs": [{"started": 100.0, "finished": 160.5}, {"started": 110.0, "finished": 150.0}],
+            "actions": [
+                act("root", "web_search", {"query": "multi agent debate reasoning benchmark"}),
+                act("root", "web_search", {"query": "multi agent debate reasoning benchmark"}),
+                act("root", "web_search", {"query": "multi agent debate reasoning benchmarks"}),
+                act("root", "web_search", {"query": "self consistency baseline cost"}),
+                act("child", "web_search", {"query": "multi agent debate reasoning benchmark"}),
+                act("child", "read_source", {"source": "a"}, "domain_error"),
+                act("child", "read_source", {"source": "b"}, "domain_error"),
+                act("child", "record_claim", {"stance": "contradicts"}, output_status="verified"),
+                act("child", "record_claim", {}, output_status="not_found"),
+            ],
+        }
+        signals = e.process_signals(record)
+        self.assertEqual((signals["model_calls"], signals["actions"], signals["runs"]), (9, 9, 2))
+        self.assertEqual(signals["wall_seconds"], 60.5)
+        self.assertEqual((signals["exact_repeats"], signals["near_repeats"], signals["cross_run_repeats"]), (1, 0, 1))
+        self.assertEqual((signals["domain_errors"], signals["max_error_streak"]), (2, 2))
+        self.assertFalse(signals["suspected_loop"])
+        self.assertEqual(signals["claims"], {"status": {"verified": 1, "not_found": 1},
+                                             "stance": {"contradicts": 1, "unspecified": 1}})
+
+    def test_reworded_chinese_searches_are_near_repeats(self):
+        record = {"trees": [], "runs": [], "actions": [
+            {"run_id": "r", "name": "web_search", "input": {"query": q}, "status": "succeeded", "output_status": None}
+            for q in ["多智能体辩论 推理 提升 实验", "多智能体辩论 推理 提升 实验结果", "多智能体辩论推理提升实验对比",
+                      "多智能体辩论 推理 提升 实验 结果"]]}
+        signals = e.process_signals(record)
+        self.assertGreaterEqual(signals["near_repeats"], 3)
+        self.assertTrue(signals["suspected_loop"])
+        self.assertIsNone(signals["wall_seconds"])
+
+    def test_process_summary_reports_missing_trails(self):
+        signal = {"model_calls": 4, "actions": 3, "input_tokens": 10, "output_tokens": 5, "wall_seconds": 2.0,
+                  "exact_repeats": 1, "near_repeats": 0, "cross_run_repeats": 2, "suspected_loop": True,
+                  "claims": {"status": {}, "stance": {"qualifies": 2}}}
+        summary = e.process_summary([{"id": "a"}, {"id": "b"}], 2, {"a-1": signal, "a-2": {**signal, "model_calls": 8}})
+        self.assertEqual(summary["a"]["model_calls"], 6)
+        self.assertEqual((summary["a"]["suspected_loop_trials"], summary["a"]["contradicting_or_qualifying_claims"]), (2, 4))
+        self.assertEqual((summary["b"]["recorded_trials"], summary["b"]["model_calls"], summary["b"]["exact_repeats"]), (0, None, None))
 
     def test_preparation_retry_never_replaces_an_admitted_trial(self):
         self.assertTrue(e.can_retry_preparation(False, ["failed", "ready"]))

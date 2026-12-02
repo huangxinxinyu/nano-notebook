@@ -105,6 +105,13 @@ services:
       NANO_S3_CREDENTIALS: aws
       NANO_REPLAY_KEY_ID: nano-prod-replay-key-v1
       OTEL_TRACES_EXPORTER: none
+    # Without a healthcheck, compose --wait treats a crash-looping worker as
+    # ready whenever it happens to be up.
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8081/health/ready >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
     depends_on:
       postgres:
         condition: service_healthy

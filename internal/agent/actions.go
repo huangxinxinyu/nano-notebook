@@ -102,6 +102,10 @@ type registeredAction struct {
 	executor   Action
 }
 
+// maxActionDescriptionRunes bounds model-facing tool descriptions at the
+// common provider limit for function descriptions.
+const maxActionDescriptionRunes = 1024
+
 var actionNamePattern = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,127}$`)
 var actionCodePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
@@ -113,7 +117,7 @@ func NewActionRegistry(actions ...Action) (*ActionRegistry, error) {
 		if !actionNamePattern.MatchString(definition.Name) {
 			return nil, fmt.Errorf("invalid Action name %q", definition.Name)
 		}
-		if description := strings.TrimSpace(definition.Description); description == "" || len([]rune(description)) > 512 {
+		if description := strings.TrimSpace(definition.Description); description == "" || len([]rune(description)) > maxActionDescriptionRunes {
 			return nil, fmt.Errorf("invalid Action description for %q", definition.Name)
 		}
 		if len(definition.InputSchema) == 0 || len(definition.InputSchema) > 16*1024 || json.Unmarshal(definition.InputSchema, &schema) != nil || schema == nil {

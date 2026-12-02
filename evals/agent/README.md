@@ -62,6 +62,60 @@ failed setup only after checking that its Sources are terminal and no Chat
 message/Agent trial was admitted. The original preparation reservation and
 recovery record remain on disk. It cannot replace failed Agent outputs.
 
+## Suite versions
+
+- `research-v1.json` is the frozen baseline (`nano.default@25`, 20 tasks).
+- `research-v2.json` keeps all 20 v1 tasks unchanged and adds two
+  conflicting-evidence tasks: `compare-self-correction` (Self-Refine and
+  Reflexion against "Large Language Models Cannot Self-Correct Reasoning Yet")
+  and `open-debate-evidence` (open research on whether multi-agent debate
+  helps). They test whether a report presents both sides and explains the
+  conflict by experimental conditions instead of picking one. v2 pins
+  `nano.default@59`; run it with `--suite evals/agent/research-v2.json` into a new
+  output directory. v1 and v2 scores are not directly comparable.
+
+## Process metrics
+
+After each observation the runner stores `process/<task>-<n>.json`, read from the
+local database: model calls, Actions, input/cached/output tokens of every Agent
+tree the trial used, wall time, and the Action trail. From it, deterministic
+signals are computed: exact repeats (same Action name and input in one Run), near
+repeats (same name, >=80% term overlap in one Run, e.g. a reworded search),
+cross-Run repeats, the longest domain-error streak, a suspected-loop flag, and
+claim-card counts by verification status and stance. `experiment.py process
+--out <dir>` backfills these for already observed trials while the database
+still holds their Runs.
+
+These metrics never change a trial's pass/fail. The report lists per-task medians
+of cost and sums of repeat/loop counts so releases can be compared on cost and
+looping, not only on quality. Thresholds are in `experiment.py`.
+
+## Report depth (non-gating)
+
+`quality.py` evaluates analytical depth separately from pass/fail, using one frozen
+task-independent rubric of six binary behaviors: concept-based organization,
+cross-source synthesis (not applicable to single-paper tasks), stated evidence
+strength, key data with conditions, causal explanation, and implicit expert
+expectations. Writing style is excluded: SANRA dropped its writing item because
+human raters could not agree on it.
+
+```bash
+python3 scripts/agent-eval/quality.py depth --out <experiment> --judge-model <model>
+python3 scripts/agent-eval/quality.py compare --a <baseline> --b <candidate> --target <dir> --judge-model <model>
+python3 scripts/agent-eval/quality.py calibrate --out <experiment> --labels human-labels.json
+```
+
+- `depth` stores `depth/<task>-<n>.json` and a per-item rate per category.
+- `compare` judges each shared task's reports pairwise, once in each order, because
+  single-report scores cluster and order shifts judgments. Only an order-consistent
+  preference is a win; a flip is reported as `inconsistent`. Report lengths are
+  stored so length bias can be checked.
+- `calibrate` takes human labels `{"<task>-<n>": [true|false|null, ...]}` in rubric
+  order and reports per-item agreement and Cohen's kappa. Do not interpret depth
+  numbers for an item before its agreement with human labels is acceptable.
+- `--judge-model` is required so the judge is chosen deliberately; prefer a model
+  family different from the Agent under test.
+
 ## Binary grading
 
 Each trial passes only if it produces the requested deliverable, all task-specific
@@ -77,9 +131,10 @@ review rather than silently truncating evidence. These model judgments are not
 human ground truth. Review representative positive/negative and ambiguous
 judgments before interpreting the report; document any adjudication separately.
 
-The public report contains only aggregate rates and per-task pass/fail outcomes.
-Underlying answers and grading evidence are retained for reproducibility, without
-building a Trace UI, cost dashboard or failure-analysis product.
+The public report contains aggregate rates, per-task pass/fail outcomes and the
+non-gating process table. Underlying answers and grading evidence are retained for
+reproducibility, without building a Trace UI, cost dashboard or failure-analysis
+product.
 
 For N tasks with c_i successes out of five:
 

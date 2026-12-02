@@ -182,6 +182,139 @@ def product_result(admission, case):
     return {"status": status, "answer": answer, "plan": plan, "citations": citations, "bindings": bindings}
 
 
+def process_record(root_run_ids):
+    """Read-only cost and Action trail of every Run in the trials' Agent trees."""
+    for value in root_run_ids:
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+", value):
+            raise ValueError("invalid run id")
+    roots = ",".join(f"'{value}'" for value in root_run_ids)
+    return json.loads(sql(
+        "with recursive descendants as (select id from agent_runs where id in (" + roots + ") "
+        "union select r.id from agent_runs r join descendants d on r.parent_run_id=d.id), "
+        "runs as (select id,tree_id,agent_role,status,started_at,finished_at from agent_runs "
+        "where id in (select id from descendants) or tree_id in "
+        "(select tree_id from agent_runs where id in (" + roots + ") and tree_id is not null)) "
+        "select json_build_object("
+        "'trees',(select coalesce(json_agg(json_build_object('id',t.id,'model_calls',t.model_calls_consumed,"
+        "'actions',t.actions_consumed,'input_tokens',t.input_tokens_consumed,"
+        "'cached_input_tokens',t.cached_input_tokens_consumed,'output_tokens',t.output_tokens_consumed) "
+        "order by t.id),'[]'::json) from agent_trees t where t.id in (select tree_id from runs)),"
+        "'runs',(select coalesce(json_agg(json_build_object('id',id,'role',agent_role,'status',status,"
+        "'started',extract(epoch from started_at),'finished',extract(epoch from finished_at)) order by id),'[]'::json) from runs),"
+        "'actions',(select coalesce(json_agg(json_build_object('run_id',p.run_id,'decision_no',p.decision_no,"
+        "'name',a.value->>'name','input',a.value->'input','status',r.payload->>'status',"
+        "'output_status',r.payload->'output'->>'status') order by p.run_id,p.sequence_no,(a.value->>'index')::int),'[]'::json) "
+        "from agent_run_checkpoints p cross join lateral jsonb_array_elements(p.payload->'actions') a "
+        "left join agent_run_checkpoints r on r.run_id=p.run_id and r.kind='action_result' "
+        "and r.action_id=a.value->>'action_id' "
+        "where p.kind='action_proposal' and p.run_id in (select id from runs)))"))
+
+
+def _strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
+
+
+def _terms(value):
+    text = " ".join(_strings(value)).lower()
+    terms = set(re.findall(r"[a-z0-9]+", text))
+    # Chinese queries are spaced inconsistently; bigram all Han characters as one run.
+    han = "".join(re.findall(r"[㐀-鿿]", text))
+    if han:
+        terms.update(han[i:i + 2] for i in range(max(1, len(han) - 1)))
+    return terms
+
+
+NEAR_REPEAT_JACCARD = 0.8
+LOOP_EXACT_REPEATS = 2
+LOOP_NEAR_REPEATS = 3
+LOOP_ERROR_STREAK = 3
+
+
+def process_signals(record):
+    """Deterministic cost/efficiency and looping signals; reported, never a pass condition.
+
+    An exact repeat is a call whose name and canonical input already ran in the
+    same Run. A near repeat has the same name and >=80% term overlap with an
+    earlier call of that Run (e.g. a reworded search). Cross-Run duplicates are
+    counted separately: a child re-reading what a sibling already read.
+    """
+    trees = record["trees"]
+    runs = record["runs"]
+    started = [run["started"] for run in runs if run["started"] is not None]
+    finished = [run["finished"] for run in runs if run["finished"] is not None]
+    exact = near = cross_run = 0
+    streak = max_streak = 0
+    previous_run = None
+    seen_trial = set()
+    seen_run, terms_run = set(), []
+    by_name = {}
+    claims = {"status": {}, "stance": {}}
+    for action in record["actions"]:
+        if action["run_id"] != previous_run:
+            previous_run, seen_run, terms_run, streak = action["run_id"], set(), [], 0
+        key = (action["name"], json.dumps(action["input"], sort_keys=True, ensure_ascii=False))
+        terms = _terms(action["input"])
+        if key in seen_run:
+            exact += 1
+        else:
+            if key in seen_trial:
+                cross_run += 1
+            if terms and any(name == action["name"] and earlier
+                             and len(terms & earlier) / len(terms | earlier) >= NEAR_REPEAT_JACCARD
+                             for name, earlier in terms_run):
+                near += 1
+        seen_run.add(key)
+        seen_trial.add(key)
+        terms_run.append((action["name"], terms))
+        streak = streak + 1 if action["status"] == "domain_error" else 0
+        max_streak = max(max_streak, streak)
+        by_name[action["name"]] = by_name.get(action["name"], 0) + 1
+        if action["name"] == "record_claim":
+            status = action["output_status"] or "unrecorded"
+            stance = (action["input"] or {}).get("stance") or "unspecified"
+            claims["status"][status] = claims["status"].get(status, 0) + 1
+            claims["stance"][stance] = claims["stance"].get(stance, 0) + 1
+    return {
+        "model_calls": sum(tree["model_calls"] for tree in trees),
+        "actions": len(record["actions"]),
+        "input_tokens": sum(tree["input_tokens"] for tree in trees),
+        "cached_input_tokens": sum(tree["cached_input_tokens"] for tree in trees),
+        "output_tokens": sum(tree["output_tokens"] for tree in trees),
+        "runs": len(runs),
+        "wall_seconds": round(max(finished) - min(started), 1) if started and finished else None,
+        "actions_by_name": dict(sorted(by_name.items())),
+        "domain_errors": sum(action["status"] == "domain_error" for action in record["actions"]),
+        "exact_repeats": exact, "near_repeats": near, "cross_run_repeats": cross_run,
+        "max_error_streak": max_streak,
+        "suspected_loop": exact >= LOOP_EXACT_REPEATS or near >= LOOP_NEAR_REPEATS or max_streak >= LOOP_ERROR_STREAK,
+        "claims": claims,
+    }
+
+
+def record_process(out, key, admission):
+    """Store the trial's process trail beside, not inside, its graded observation."""
+    target = out / "process" / (key + ".json")
+    if target.exists():
+        return
+    roots = [admission["run_id"]]
+    session_id = admission.get("research_session_id")
+    if session_id:
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+", session_id):
+            raise ValueError("invalid session identity")
+        execution = sql(f"select coalesce(execution_run_id,'') from research_sessions where id='{session_id}'")
+        if execution and execution not in roots:
+            roots.append(execution)
+    record = process_record(roots)
+    save_new(target, {"roots": roots, "record": record, "signals": process_signals(record)})
+
+
 def baseline(suite, suite_path):
     files = subprocess.check_output(["git", "ls-files", "internal", "cmd/control-plane",
                                      "cmd/worker", "go.mod", "go.sum"], cwd=ROOT, text=True).splitlines()
@@ -364,6 +497,7 @@ def trial(case, number, suite, cache, out, base, retry_preparation=False, live_p
     if case["mode"] == "research":
         observation["planner_questions"] = planner_questions
     save_new(result_path, observation)
+    record_process(out, key, admission)
     return key + " " + observed["status"]
 
 
@@ -382,6 +516,15 @@ def collect(args):
             raise ValueError("admitted release does not match baseline")
         save_new(target, {"case_id": case_id, "trial": int(trial_no), **observed})
         print(path.stem + " collected " + observed["status"], flush=True)
+    record_processes(args)
+
+
+def record_processes(args):
+    """Backfill process trails for observed trials, including older experiments."""
+    for path in sorted((args.out / "admissions").glob("*.json")):
+        if (args.out / "observations" / path.name).exists() and not (args.out / "process" / path.name).exists():
+            record_process(args.out, path.stem, json.loads(path.read_text()))
+            print(path.stem + " process recorded", flush=True)
 
 
 def failed_trials(out):
@@ -454,6 +597,36 @@ def run(args):
         raise RuntimeError(f"{len(errors)} incomplete trials; aggregate scores withheld")
 
 
+def _median(values):
+    values = sorted(v for v in values if v is not None)
+    if not values:
+        return None
+    middle = len(values) // 2
+    return values[middle] if len(values) % 2 else (values[middle - 1] + values[middle]) / 2
+
+
+def process_summary(cases, k, signals):
+    """Per-task medians and loop counts; missing trails are reported, never guessed."""
+    tasks = {}
+    for case in cases:
+        trials = [signals.get(f'{case["id"]}-{n}') for n in range(1, k + 1)]
+        present = [t for t in trials if t is not None]
+        tasks[case["id"]] = {
+            "recorded_trials": len(present),
+            **{name: _median([t[name] for t in present]) for name in
+               ["model_calls", "actions", "input_tokens", "output_tokens", "wall_seconds"]},
+            **{name: (sum(value(t) for t in present) if present else None) for name, value in {
+                "exact_repeats": lambda t: t["exact_repeats"],
+                "near_repeats": lambda t: t["near_repeats"],
+                "cross_run_repeats": lambda t: t["cross_run_repeats"],
+                "suspected_loop_trials": lambda t: t["suspected_loop"],
+                "contradicting_or_qualifying_claims": lambda t: (
+                    t["claims"]["stance"].get("contradicts", 0) + t["claims"]["stance"].get("qualifies", 0)),
+            }.items()},
+        }
+    return tasks
+
+
 def report(args):
     suite = json.loads((args.out / "suite.json").read_text())
     grades = json.loads(args.grades.read_text())
@@ -472,9 +645,13 @@ def report(args):
                 bindings[identity] = binding
             rows.append({"case_id": case["id"], "trial": number,
                          "pass": verdict(case, observation, grades[key])})
+    signals = {path.stem: json.loads(path.read_text())["signals"]
+               for path in sorted((args.out / "process").glob("*.json"))}
+    process = process_summary(suite["cases"], suite["repeats"], signals)
     result = {"suite": suite["id"], "k": suite["repeats"], "bindings": bindings,
               "baseline": json.loads((args.out / "baseline.json").read_text()),
-              **summarize(suite["cases"], rows, suite["repeats"]), "results": rows}
+              **summarize(suite["cases"], rows, suite["repeats"]), "results": rows,
+              "process": process}
     save_new(args.out / "report.json", result)
     k = suite["repeats"]
     lines = ["# Nano Research Agent 基线实验", "", f'基线：{suite["release"]}；Git {result["baseline"]["commit"]}。',
@@ -487,9 +664,21 @@ def report(args):
     for case in suite["cases"]:
         marks = ["通过" if row["pass"] else "失败" for row in rows if row["case_id"] == case["id"]]
         lines.append(f'| {case["id"]} | {" / ".join(marks)} |')
-    lines += ["", "Pass@1 为全部重复运行的平均单次通过率；Pass@5 为至少一次通过的任务比例；",
-              "Pass^5 为五次全部通过的任务比例。固定温度0不保证独立随机采样；开放网页可能变化。",
-              "20道人工编写研究题仅构成探索性实验，不能代表所有研究任务或推断小分差显著性。"]
+    lines += ["", "## 过程指标（不参与通过判定）", "",
+              "| 任务 | 有记录 | 模型调用 | 工具调用 | 输入 token | 输出 token | 耗时(秒) | 完全重复 | 近似重复 | 跨 Run 重复 | 疑似打转 | 反对/限定卡片 |",
+              "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
+    for case in suite["cases"]:
+        p = process[case["id"]]
+        cell = lambda v: "—" if v is None else (f"{v:.0f}" if isinstance(v, float) else str(v))
+        lines.append(f'| {case["id"]} | {p["recorded_trials"]}/{k} | ' + " | ".join(cell(p[name]) for name in [
+            "model_calls", "actions", "input_tokens", "output_tokens", "wall_seconds", "exact_repeats",
+            "near_repeats", "cross_run_repeats", "suspected_loop_trials", "contradicting_or_qualifying_claims"]) + " |")
+    lines += ["", f"成本列为{k}次中位数；重复与打转列为{k}次合计。完全重复：同一 Run 内工具名和参数都相同；"
+              f"近似重复：同一 Run 内同名工具、参数词项重合≥{NEAR_REPEAT_JACCARD:.0%}；疑似打转：完全重复≥{LOOP_EXACT_REPEATS}、"
+              f"近似重复≥{LOOP_NEAR_REPEATS}或连续报错≥{LOOP_ERROR_STREAK}。"]
+    lines += ["", f"Pass@1 为全部重复运行的平均单次通过率；Pass@{k} 为至少一次通过的任务比例；",
+              f"Pass^{k} 为{k}次全部通过的任务比例。固定温度0不保证独立随机采样；开放网页可能变化。",
+              f"{len(suite['cases'])}道人工编写研究题仅构成探索性实验，不能代表所有研究任务或推断小分差显著性。"]
     with (args.out / "report.md").open("x") as stream:
         stream.write("\n".join(lines) + "\n")
     print(json.dumps(result["overall"], ensure_ascii=False))
@@ -497,7 +686,7 @@ def report(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["run", "collect", "report"])
+    parser.add_argument("command", choices=["run", "collect", "process", "report"])
     parser.add_argument("--suite", type=Path, default=ROOT / "evals/agent/research-v1.json")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--cache", type=Path, default=ROOT / ".codex-artifacts/agent-eval-papers")
@@ -515,7 +704,7 @@ def main():
         parser.error("this experiment uses the local Compose product and database")
     if args.command == "report" and not args.grades:
         parser.error("report needs --grades")
-    {"run": run, "collect": collect, "report": report}[args.command](args)
+    {"run": run, "collect": collect, "process": record_processes, "report": report}[args.command](args)
 
 
 if __name__ == "__main__":

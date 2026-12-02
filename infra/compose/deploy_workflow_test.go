@@ -127,6 +127,10 @@ func TestProductionEntryServicesExposeHealthChecks(t *testing.T) {
 	if got := strings.Join(controlPlane.Healthcheck.Test, " "); !strings.Contains(got, "127.0.0.1:8080/health/ready") {
 		t.Fatalf("control-plane health check does not cover /health/ready: %q", got)
 	}
+	worker := file.Services["worker"]
+	if got := strings.Join(worker.Healthcheck.Test, " "); !strings.Contains(got, "127.0.0.1:8081/health/ready") {
+		t.Fatalf("worker health check does not cover /health/ready: %q", got)
+	}
 	nginx := file.Services["nginx"]
 	if nginx.DependsOn["control-plane"].Condition != "service_healthy" {
 		t.Fatalf("nginx starts before control-plane is healthy: %#v", nginx.DependsOn["control-plane"])

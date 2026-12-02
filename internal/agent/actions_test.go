@@ -213,3 +213,10 @@ func countTraceEvents(records []agentobs.Record, name string) int {
 	}
 	return count
 }
+
+func TestResearchCompletionActionRegisters(t *testing.T) {
+	// The worker exits at startup when any built-in Action fails registration.
+	if _, err := NewActionRegistry(&completeResearchAction{}); err != nil {
+		t.Fatal(err)
+	}
+}
