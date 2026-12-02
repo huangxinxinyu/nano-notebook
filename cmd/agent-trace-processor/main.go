@@ -216,7 +216,7 @@ func run(ctx context.Context, config config) error {
 		return fmt.Errorf("open Agent Trace Processor ClickHouse: %w", err)
 	}
 	defer connection.Close()
-	if err := connection.Ping(ctx); err != nil {
+	if err := pingUntilReady(ctx, connection.Ping); err != nil {
 		return fmt.Errorf("ping Agent Trace Processor ClickHouse: %w", err)
 	}
 	if err := collector.RunClickHouseMigrations(ctx, connection); err != nil {
@@ -258,7 +258,11 @@ func run(ctx context.Context, config config) error {
 		return err
 	}
 	defer quarantineProducer.Close()
-	if err := errors.Join(consumer.Ping(ctx), quarantineProducer.Ping(ctx)); err != nil {
+	// Both Pings retry, so bound them: the broker may still be booting.
+	readyCtx, cancelReady := context.WithTimeout(ctx, agentbatch.DefaultKafkaTraceReadinessTimeout)
+	err = errors.Join(consumer.Ping(readyCtx), quarantineProducer.Ping(readyCtx))
+	cancelReady()
+	if err != nil {
 		return err
 	}
 	quarantine, err := agenttraceprocessor.NewKafkaQuarantineWriter(agenttraceprocessor.KafkaQuarantineConfig{
@@ -284,4 +288,22 @@ func run(ctx context.Context, config config) error {
 	}
 	slog.Info("Agent Trace Processor started", "topic", config.Topic, "group_id", config.GroupID, "brokers", config.Brokers, "store", "clickhouse")
 	return runner.Run(ctx)
+}
+
+// pingUntilReady retries ping every second for up to the Kafka readiness
+// budget. Right after a host boot ClickHouse refuses connections for a while.
+func pingUntilReady(ctx context.Context, ping func(context.Context) error) error {
+	readyCtx, cancel := context.WithTimeout(ctx, agentbatch.DefaultKafkaTraceReadinessTimeout)
+	defer cancel()
+	for {
+		err := ping(readyCtx)
+		if err == nil {
+			return nil
+		}
+		select {
+		case <-readyCtx.Done():
+			return err
+		case <-time.After(time.Second):
+		}
+	}
 }

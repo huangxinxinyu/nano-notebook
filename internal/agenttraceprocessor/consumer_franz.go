@@ -99,11 +99,23 @@ func NewFranzConsumer(config FranzConsumerConfig) (*FranzConsumer, error) {
 	return &FranzConsumer{client: client, maxPollRecords: config.MaxPollRecords, pendingHighWatermarks: make(map[string]int64)}, nil
 }
 
+// Ping retries until a broker answers or ctx ends. A refused connection fails
+// at once, and right after a host boot the broker is often still starting.
 func (c *FranzConsumer) Ping(ctx context.Context) error {
 	if c == nil || c.client == nil {
 		return errors.New("nil Agent Trace Kafka Consumer")
 	}
-	return c.client.Ping(ctx)
+	for {
+		err := c.client.Ping(ctx)
+		if err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(time.Second):
+		}
+	}
 }
 
 func (c *FranzConsumer) Poll(ctx context.Context) ([]Message, error) {
