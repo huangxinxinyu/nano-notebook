@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/huangxinxinyu/nano-notebook/internal/agentcatalog"
 )
 
 func TestResearchActionProposalDuplicateDetectionUsesCanonicalToolAndInput(t *testing.T) {
@@ -38,5 +40,38 @@ func TestResearchDuplicateActionPointsAtTheEarlierResult(t *testing.T) {
 	}
 	if !isResearchDuplicateResult(ActionResult{Status: ActionDomainError, Error: detail}) {
 		t.Fatal("structured duplicate result is not recognized by duplicate recovery")
+	}
+}
+
+func TestResearchReplaysOnlyTheFirstRepeatFromExecutorV48(t *testing.T) {
+	for _, tc := range []struct {
+		definition string
+		matches    int
+		want       bool
+	}{
+		{"research.executor@48", 2, true},
+		{"research.executor@48", 3, false},
+		{"research.executor@48", 1, false},
+		{"research.executor@47", 2, false},
+		{"research.planner@48", 2, false},
+	} {
+		if got := researchReplaysRepeat(agentcatalog.MustParseReference(tc.definition), tc.matches); got != tc.want {
+			t.Fatalf("%s matches=%d replay=%v", tc.definition, tc.matches, got)
+		}
+	}
+}
+
+func TestResearchReplayNotesOnlyAStoredPage(t *testing.T) {
+	page, err := withResearchReplayNote(json.RawMessage(`{"title":"A","markdown":"text"}`), "run_x", "decision:1/action:0")
+	if err != nil || !strings.Contains(string(page), `run:run_x/checkpoint:decision:1/action:0`) || !strings.Contains(string(page), `"markdown":"text"`) {
+		t.Fatalf("page=%s err=%v", page, err)
+	}
+	for _, output := range []string{
+		`{"content_state":"externalized","preview":"p","result_ref":"tr_x","read_tool":"read_tool_result"}`,
+		`{"outcome":"delegated","note":"a reader is reading it","markdown":""}`,
+	} {
+		if got, err := withResearchReplayNote(json.RawMessage(output), "run_x", "decision:1/action:0"); err != nil || string(got) != output {
+			t.Fatalf("output %s became %s err=%v", output, got, err)
+		}
 	}
 }
