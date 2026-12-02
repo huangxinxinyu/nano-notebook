@@ -1,31 +1,22 @@
 {
   "$schema": "https://www.getbifrost.ai/schema",
   "providers": {
-    "aliyun": {
+    "openrouter": {
       "keys": [
         {
-          "name": "dashscope-prod",
-          "value": "env.DASHSCOPE_API_KEY",
+          "name": "openrouter-prod",
+          "value": "env.OPENROUTER_API_KEY",
           "models": [
-            "qwen-plus",
-            "qwen-flash",
-            "deepseek-v4-pro",
-            "deepseek-v4-flash"
+            "qwen/qwen-plus",
+            "deepseek/deepseek-v4-pro",
+            "deepseek/deepseek-v4-flash"
           ],
           "weight": 1
         }
       ],
       "network_config": {
-        "base_url": "https://dashscope-intl.aliyuncs.com/compatible-mode",
         "default_request_timeout_in_seconds": 400,
         "max_retries": 2
-      },
-      "custom_provider_config": {
-        "base_provider_type": "openai",
-        "allowed_requests": {
-          "chat_completion": true,
-          "chat_completion_stream": true
-        }
       }
     },
     "gemini": {

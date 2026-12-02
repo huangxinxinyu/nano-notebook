@@ -1,0 +1,12 @@
+{
+  "identity": "agent.chat-qwen-plus",
+  "version": 4,
+  "invocation_model_policy": "agent.chat-default@4",
+  "provider_capability": "openrouter.qwen-plus@1",
+  "pinned_max_output_tokens": 2048,
+  "soft_input_limit_tokens": 256000,
+  "estimation_safety_tokens": 8192,
+  "keep_recent_tokens": 96000,
+  "summary_max_output_tokens": 4096,
+  "overflow_retry_limit": 2
+}

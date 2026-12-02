@@ -1,0 +1,8 @@
+{
+  "identity": "agent.deep-research-deepseek",
+  "version": 3,
+  "provider_model": "openrouter/deepseek/deepseek-v4-pro",
+  "temperature": 0,
+  "max_output_tokens": 16384,
+  "timeout_ms": 360000
+}

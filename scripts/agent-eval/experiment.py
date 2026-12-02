@@ -190,7 +190,8 @@ def process_record(root_run_ids):
     roots = ",".join(f"'{value}'" for value in root_run_ids)
     return json.loads(sql(
         "with recursive descendants as (select id from agent_runs where id in (" + roots + ") "
-        "union select r.id from agent_runs r join descendants d on r.parent_run_id=d.id), "
+        "union select l.child_run_id from (select parent_run_id,child_run_id from agent_run_delegations "
+        "union select parent_run_id,child_run_id from agent_subagents) l join descendants d on l.parent_run_id=d.id), "
         "runs as (select id,tree_id,agent_role,status,started_at,finished_at from agent_runs "
         "where id in (select id from descendants) or tree_id in "
         "(select tree_id from agent_runs where id in (" + roots + ") and tree_id is not null)) "

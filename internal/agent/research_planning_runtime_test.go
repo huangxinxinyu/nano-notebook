@@ -111,3 +111,5 @@ func TestPlannerV16RequiresDecisionLinkedResearchQuestions(t *testing.T) {
 		t.Fatalf("linked plan rejected: %v", err)
 	}
 }
+
+var _ ModelUsageRuntime = (*ResearchPlanningRuntime)(nil)

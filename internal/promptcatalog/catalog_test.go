@@ -29,7 +29,7 @@ func TestEmbeddedCatalogContainsEveryProductionPrompt(t *testing.T) {
 		"agent.studio-data-table":                     "studio_data_table_result.v1",
 		"source-processing.image-evidence-normalizer": "image_evidence_regions.v1",
 	}
-	const extraVersions = 41 // chat composer upgrades plus final deep Research planner/executor/reporter/compactor upgrades, alongside their @1s
+	const extraVersions = 43 // chat composer upgrades plus final deep Research planner/executor/reporter/compactor upgrades, alongside their @1s
 	if got := len(catalog.Versions()); got != len(want)+extraVersions {
 		t.Fatalf("versions=%d want=%d", got, len(want)+extraVersions)
 	}
@@ -274,6 +274,32 @@ func TestExecutorV19ChoosesSourcesByWhatTheySettleAndTakesAPosition(t *testing.T
 	for _, required := range []string{"most likely to disagree", "set `stance`", "skill.source-reading@4", "state a position", "confirmed, overturned, or sharpened"} {
 		if !strings.Contains(prompt.Content, required) {
 			t.Fatalf("executor v19 is missing %q", required)
+		}
+	}
+}
+
+func TestPlannerV15KeepsScoutingShallowAndStopsRepeatingSearches(t *testing.T) {
+	prompt, ok := MustLoadEmbedded().Resolve("agent.deep-research-planner", 15)
+	previous, previousOK := MustLoadEmbedded().Resolve("agent.deep-research-planner", 14)
+	if !ok || !previousOK || prompt.Contract != previous.Contract {
+		t.Fatalf("planner v15=%+v ok=%v", prompt, ok)
+	}
+	for _, required := range []string{"Scouting is shallow", "two to four calls", "Never run a query you have already run", "stop searching and move to the next phase", "Prior: none stated", "Settled by:"} {
+		if !strings.Contains(prompt.Content, required) {
+			t.Fatalf("planner v15 is missing %q", required)
+		}
+	}
+}
+
+func TestPlannerV16AsksForStrictJSONArguments(t *testing.T) {
+	prompt, ok := MustLoadEmbedded().Resolve("agent.deep-research-planner", 16)
+	previous, previousOK := MustLoadEmbedded().Resolve("agent.deep-research-planner", 15)
+	if !ok || !previousOK || prompt.Contract != previous.Contract {
+		t.Fatalf("planner v16=%+v ok=%v", prompt, ok)
+	}
+	for _, required := range []string{"Scouting is shallow", "never write the ASCII double quote character", "never as strings that contain JSON", "「」"} {
+		if !strings.Contains(prompt.Content, required) {
+			t.Fatalf("planner v16 is missing %q", required)
 		}
 	}
 }

@@ -4,15 +4,23 @@ Bifrost is the model gateway described in
 [ADR 0010](../../docs/technical-architecture/adr/0010-use-a-standalone-bifrost-model-gateway.md).
 Both of its file configurations are committed:
 
-| File | Used by | DashScope `base_url` |
-|---|---|---|
-| `config.json` | `compose.yaml` (local dev) | `https://dashscope.aliyuncs.com/compatible-mode` (China mainland) |
-| `config.prod.json` | `compose.prod.yaml`, mounted read-only over `/app/data/config.json` | `https://dashscope-intl.aliyuncs.com/compatible-mode` (international) |
+| File | Used by |
+|---|---|
+| `config.json` | `compose.yaml` (local dev) |
+| `config.prod.json` | `compose.prod.yaml`, mounted read-only over `/app/data/config.json` |
 
-Production runs in AWS `ap-southeast-1`. The mainland endpoint is not
-reachable from there. Pointing at it does not fail fast: the TCP connection
-times out, so chat requests hang for tens of seconds before failing. If chat
-completions time out in production, check this first.
+Chat generation goes through OpenRouter, which has one global endpoint, so
+the two files differ only in key labels. Agents request models as
+`openrouter/<OpenRouter model ID>`, for example `openrouter/qwen/qwen-plus`.
+Bifrost strips the `openrouter/` prefix before it matches a key's `models`
+list, so that list holds bare OpenRouter IDs.
+
+The model client sends `x-bf-passthrough-extra-params: true` so Bifrost
+forwards OpenRouter's `provider` routing field. DeepSeek requests are pinned
+to one fp8 host in `internal/models/bifrost.go`; Qwen Plus has a single host.
+Bifrost rewrites `reasoning` into `reasoning_effort` and cannot switch
+reasoning off, so no thinking switch is sent. Check `reasoning_tokens` in
+model spans to confirm a model is not reasoning by default.
 
 ## Credentials
 
@@ -21,14 +29,12 @@ Bifrost resolves from `infra/compose/.env`, which stays gitignored:
 
 | Variable | Provider | When missing |
 |---|---|---|
-| `DASHSCOPE_API_KEY` | `aliyun` (chat generation) | Chat fails |
+| `OPENROUTER_API_KEY` | `openrouter` (chat generation) | Chat, Research and Studio fail |
 | `GEMINI_API_KEY` | `gemini` (retrieval embeddings) | Source processing and retrieval fail |
 | `COHERE_API_KEY` | `cohere` (evidence reranking) | Bifrost still starts; search falls back to RRF-only ordering |
 
-A DashScope key is issued per region. Use a mainland key locally and an
-international key in production. `config_test.go` rejects any literal
-credential in either file and keeps the two files identical apart from the
-endpoint and key labels.
+`config_test.go` rejects any literal credential in either file and keeps the
+two files identical apart from key labels.
 
 ## Changing providers
 

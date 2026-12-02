@@ -1,0 +1,12 @@
+{
+  "identity": "openrouter.qwen-plus",
+  "version": 1,
+  "provider_model": "openrouter/qwen/qwen-plus",
+  "resolved_model": "qwen/qwen-plus",
+  "context_window_tokens": 1000000,
+  "max_input_tokens": 995904,
+  "max_output_tokens": 32768,
+  "tokenizer_identity": "qwen3",
+  "tokenizer_version": "2025-07-28",
+  "invocation_mode": "non_thinking"
+}

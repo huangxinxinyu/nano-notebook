@@ -126,6 +126,22 @@ func (e *ModelError) Unwrap() error {
 	return e.Err
 }
 
+// openRouterProviderRouting is OpenRouter's per-request provider preference.
+type openRouterProviderRouting struct {
+	Only           []string `json:"only"`
+	AllowFallbacks bool     `json:"allow_fallbacks"`
+}
+
+// openRouterProviderPins keeps DeepSeek on one fp8 host. OpenRouter otherwise
+// routes each request by price across hosts that differ in quantization and
+// uptime. qwen/qwen-plus has only Alibaba as a host, so it needs no pin.
+// With fallbacks off, a StreamLake outage fails Research calls rather than
+// moving them to another host.
+var openRouterProviderPins = map[string]*openRouterProviderRouting{
+	"openrouter/deepseek/deepseek-v4-pro":   {Only: []string{"streamlake"}, AllowFallbacks: false},
+	"openrouter/deepseek/deepseek-v4-flash": {Only: []string{"streamlake"}, AllowFallbacks: false},
+}
+
 type BifrostClient struct {
 	baseURL             string
 	httpClient          *http.Client
@@ -273,24 +289,27 @@ func (c *BifrostClient) request(ctx context.Context, request ModelRequest) (outc
 	if maxCompletionTokens <= 0 {
 		maxCompletionTokens = c.maxCompletionTokens
 	}
+	// No thinking switch is sent. Bifrost drops unknown fields such as
+	// DashScope's enable_thinking unless passthrough is on, and rewrites its own
+	// reasoning field to reasoning_effort, which cannot turn reasoning off.
 	body, err := json.Marshal(struct {
-		Model               string            `json:"model"`
-		Messages            []providerMessage `json:"messages"`
-		Stream              bool              `json:"stream"`
-		Temperature         *float64          `json:"temperature,omitempty"`
-		MaxCompletionTokens int               `json:"max_completion_tokens"`
-		EnableThinking      bool              `json:"enable_thinking"`
-		Tools               []providerTool    `json:"tools,omitempty"`
-		ToolChoice          any               `json:"tool_choice,omitempty"`
+		Model               string                     `json:"model"`
+		Messages            []providerMessage          `json:"messages"`
+		Stream              bool                       `json:"stream"`
+		Temperature         *float64                   `json:"temperature,omitempty"`
+		MaxCompletionTokens int                        `json:"max_completion_tokens"`
+		Tools               []providerTool             `json:"tools,omitempty"`
+		ToolChoice          any                        `json:"tool_choice,omitempty"`
+		Provider            *openRouterProviderRouting `json:"provider,omitempty"`
 	}{
 		Model:               request.Model,
 		Messages:            messages,
 		Stream:              false,
 		Temperature:         request.InvocationPolicy.Temperature,
 		MaxCompletionTokens: maxCompletionTokens,
-		EnableThinking:      request.InvocationPolicy.EnableThinking,
 		Tools:               tools,
 		ToolChoice:          toolChoice,
+		Provider:            openRouterProviderPins[request.Model],
 	})
 	if err != nil {
 		return ModelOutcome{}, &ModelError{Kind: ErrorInvalidResponse, Err: err}
@@ -301,6 +320,9 @@ func (c *BifrostClient) request(ctx context.Context, request ModelRequest) (outc
 	}
 	httpRequest.Header.Set("Content-Type", "application/json")
 	httpRequest.Header.Set("X-Request-ID", uuid.NewString())
+	// Bifrost forwards fields it does not model, such as OpenRouter's
+	// provider routing, only when this header is set.
+	httpRequest.Header.Set("x-bf-passthrough-extra-params", "true")
 	response, err := c.httpClient.Do(httpRequest)
 	if err != nil {
 		kind := ErrorUnavailable
@@ -394,8 +416,25 @@ func (c *BifrostClient) request(ctx context.Context, request ModelRequest) (outc
 				var input map[string]json.RawMessage
 				providerCallID := strings.TrimSpace(call.ID)
 				_, duplicateID := providerCallIDs[providerCallID]
-				if providerCallID == "" || duplicateID || call.Type != "function" || strings.TrimSpace(call.Function.Name) == "" || json.Unmarshal([]byte(call.Function.Arguments), &input) != nil || input == nil {
-					return ModelOutcome{Metadata: usage}, &ModelError{Kind: ErrorInvalidResponse, Err: errors.New("invalid Bifrost tool call")}
+				reason := ""
+				switch {
+				case providerCallID == "":
+					reason = "a tool call has no id"
+				case duplicateID:
+					reason = "two tool calls share the id " + providerCallID
+				case call.Type != "function":
+					reason = fmt.Sprintf("tool call type is %q, not \"function\"", call.Type)
+				case strings.TrimSpace(call.Function.Name) == "":
+					reason = "a tool call has no function name"
+				default:
+					if err := json.Unmarshal([]byte(call.Function.Arguments), &input); err != nil {
+						reason = fmt.Sprintf("arguments of %s are not one JSON object (%d bytes): %v; %s", call.Function.Name, len(call.Function.Arguments), err, strictJSONArgumentsHint)
+					} else if input == nil {
+						reason = fmt.Sprintf("arguments of %s are null", call.Function.Name)
+					}
+				}
+				if reason != "" {
+					return ModelOutcome{Metadata: usage}, &ModelError{Kind: ErrorInvalidResponse, Err: errors.New("invalid Bifrost tool call: " + reason)}
 				}
 				if requiredName := strings.TrimSpace(request.RequiredActionName); requiredName != "" && call.Function.Name != requiredName {
 					return ModelOutcome{Metadata: usage}, &ModelError{Kind: ErrorInvalidResponse, Err: errors.New("Bifrost proposal violated required Action")}
@@ -460,6 +499,11 @@ func providerErrorExcerpt(body []byte) string {
 
 // providerStatusError separates refusals that will repeat from failures worth
 // another Attempt, and carries how long a rate limit asks the caller to wait.
+// strictJSONArgumentsHint is returned with malformed tool arguments so the
+// retry knows what to change. Unescaped ASCII quotes inside Chinese text and
+// arrays sent as JSON strings are the failures seen from DeepSeek V4 Pro.
+const strictJSONArgumentsHint = "write arrays and objects as JSON values, not as strings, and never put an unescaped double quote inside a string (quote Chinese terms with 「」)"
+
 func providerStatusError(response *http.Response, body []byte) *ModelError {
 	cause := fmt.Errorf("Bifrost status %d: %s", response.StatusCode, providerErrorExcerpt(body))
 	switch status := response.StatusCode; {

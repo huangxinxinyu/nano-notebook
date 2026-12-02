@@ -46,6 +46,14 @@ func (r *ResearchPlanningRuntime) Load(ctx context.Context, attempt Attempt) (Ex
 	return r.base.Load(ctx, attempt)
 }
 
+func (r *ResearchPlanningRuntime) RecordModelUsage(ctx context.Context, attempt Attempt, usage models.ModelCallMetadata) error {
+	return r.base.RecordModelUsage(ctx, attempt, usage)
+}
+
+func (r *ResearchPlanningRuntime) ModelBudgetExhausted(ctx context.Context, attempt Attempt) (bool, error) {
+	return r.base.ModelBudgetExhausted(ctx, attempt)
+}
+
 func (r *ResearchPlanningRuntime) LoadCheckpointPrefix(ctx context.Context, attempt Attempt) (CheckpointPrefix, error) {
 	return r.base.LoadCheckpointPrefix(ctx, attempt)
 }

@@ -13,7 +13,7 @@ func TestEmbeddedCatalogContainsSprint11ProductionAgents(t *testing.T) {
 		t.Fatal(err)
 	}
 	definitions := catalog.Definitions()
-	if got, want := len(definitions), 79; got != want {
+	if got, want := len(definitions), 88; got != want {
 		t.Fatalf("definitions=%d want=%d", got, want)
 	}
 	want := map[string]struct {
@@ -338,6 +338,42 @@ func TestEmbeddedCatalogContainsSprint11ProductionAgents(t *testing.T) {
 			executor: "studio_structured_output", model: "agent.studio-default@3",
 			tools: []string{"search_evidence"},
 		},
+		"chat.leader@10": {
+			executor: "chat_leader", model: "agent.chat-default@4",
+			tools: []string{"calculate", "current_time", "discover_sources", "read_source", "rewrite_todo_list", "search_evidence", "search_text", "update_todo_status"},
+		},
+		"research.planner@18": {
+			executor: "research_planner", model: "agent.deep-research-deepseek@3",
+			tools: []string{"read_skill", "request_user_input", "web_search"},
+		},
+		"research.planner@19": {
+			executor: "research_planner", model: "agent.deep-research-deepseek@3",
+			tools: []string{"read_skill", "request_user_input", "web_search"},
+		},
+		"research.planner@20": {
+			executor: "research_planner", model: "agent.deep-research-deepseek@3",
+			tools: []string{"read_skill", "request_user_input", "web_search"},
+		},
+		"research.executor@47": {
+			executor: "research_root", model: "agent.deep-research-deepseek-flash@3",
+			tools: []string{"assemble_research_report", "complete_research", "edit_research_file", "inspect_source", "list_agents", "list_research_files", "read_research_file", "read_skill", "read_source", "read_tool_result", "read_url", "record_claim", "rewrite_todo_list", "run_python", "save_url_as_source", "search_evidence", "search_text", "spawn_agent", "update_todo_status", "wait_agent", "web_search", "write_research_file"},
+		},
+		"studio.report@4": {
+			executor: "studio_structured_output", model: "agent.studio-default@4",
+			tools: []string{"search_evidence"},
+		},
+		"studio.flashcards@4": {
+			executor: "studio_structured_output", model: "agent.studio-default@4",
+			tools: []string{"search_evidence"},
+		},
+		"studio.mind-map@4": {
+			executor: "studio_structured_output", model: "agent.studio-default@4",
+			tools: []string{"search_evidence"},
+		},
+		"studio.data-table@4": {
+			executor: "studio_structured_output", model: "agent.studio-default@4",
+			tools: []string{"search_evidence"},
+		},
 	}
 	for _, definition := range definitions {
 		key := definition.Reference().String()
@@ -362,7 +398,7 @@ func TestEmbeddedCatalogContainsSprint11ProductionAgents(t *testing.T) {
 			t.Fatalf("immutable identity missing for %s: %+v", key, definition)
 		}
 	}
-	if got, want := len(catalog.ModelPolicies()), 19; got != want {
+	if got, want := len(catalog.ModelPolicies()), 23; got != want {
 		t.Fatalf("model policies=%d want=%d", got, want)
 	}
 	if got, want := len(catalog.Contracts()), 12; got != want {
@@ -761,7 +797,7 @@ func TestRetiredSourceDiscoveryDefinitionsStayArchivedAndResolvable(t *testing.T
 			t.Fatalf("historical child definition lost compatibility: %+v ok=%v", definition, ok)
 		}
 	}
-	current, _ := catalog.ResolveRelease(MustParseReference("nano.default@36"))
+	current, _ := catalog.ResolveRelease(MustParseReference(DefaultRelease))
 	for _, root := range current.Roots {
 		definition, _ := catalog.ResolveDefinition(root)
 		if definition.Archived || len(definition.Children) != 0 {
@@ -903,5 +939,73 @@ func TestReleaseV58FixesTheResearchRequestPrefix(t *testing.T) {
 	if !ok || executor.Prompts["executor"] != previous.Prompts["executor"] || executor.ModelPolicy != previous.ModelPolicy ||
 		strings.Join(executor.Tools, ",") != strings.Join(previous.Tools, ",") || executor.Limits != previous.Limits {
 		t.Fatalf("executor=%+v previous=%+v ok=%v", executor, previous, ok)
+	}
+}
+
+func TestReleaseV61BoundsPlannerScoutingAndKeepsEveryOtherRoot(t *testing.T) {
+	catalog, err := LoadEmbedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, ok := catalog.ResolveRelease(MustParseReference("nano.default@61"))
+	previous, previousOK := catalog.ResolveRelease(MustParseReference("nano.default@60"))
+	if !ok || !previousOK || len(release.Roots) != len(previous.Roots) {
+		t.Fatalf("release=%+v previous=%+v", release, previous)
+	}
+	for root, reference := range release.Roots {
+		if root == "research_planner" {
+			if reference.String() != "research.planner@19" {
+				t.Fatalf("planner root=%s", reference)
+			}
+			continue
+		}
+		if reference != previous.Roots[root] {
+			t.Fatalf("%s changed: %s -> %s", root, previous.Roots[root], reference)
+		}
+	}
+	planner, ok := catalog.ResolveDefinition(MustParseReference("research.planner@19"))
+	prior, priorOK := catalog.ResolveDefinition(MustParseReference("research.planner@18"))
+	if !ok || !priorOK || planner.Prompts["planner"].String() != "agent.deep-research-planner@15" ||
+		planner.ModelPolicy != prior.ModelPolicy || planner.Limits != prior.Limits {
+		t.Fatalf("planner=%+v prior=%+v", planner, prior)
+	}
+}
+
+func TestDefaultReleaseIsTheNewestEmbeddedRelease(t *testing.T) {
+	catalog, err := LoadEmbedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned := MustParseReference(DefaultRelease)
+	if _, ok := catalog.ResolveRelease(pinned); !ok {
+		t.Fatalf("default release %s is not embedded", DefaultRelease)
+	}
+	for _, release := range catalog.Releases() {
+		if reference := release.Reference(); reference.Identity == pinned.Identity && reference.Version > pinned.Version {
+			t.Fatalf("%s exists but the default is still %s; move DefaultRelease when adding a release", reference, DefaultRelease)
+		}
+	}
+}
+
+func TestReleaseV62AsksPlannerForStrictJSONAndKeepsEveryOtherRoot(t *testing.T) {
+	catalog, err := LoadEmbedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, ok := catalog.ResolveRelease(MustParseReference("nano.default@62"))
+	previous, previousOK := catalog.ResolveRelease(MustParseReference("nano.default@61"))
+	if !ok || !previousOK || len(release.Roots) != len(previous.Roots) {
+		t.Fatalf("release=%+v previous=%+v", release, previous)
+	}
+	for root, reference := range release.Roots {
+		if want := previous.Roots[root]; root != "research_planner" && reference != want {
+			t.Fatalf("%s changed: %s -> %s", root, want, reference)
+		}
+	}
+	planner, ok := catalog.ResolveDefinition(release.Roots["research_planner"])
+	prior, priorOK := catalog.ResolveDefinition(previous.Roots["research_planner"])
+	if !ok || !priorOK || planner.Version != 20 || planner.Prompts["planner"].String() != "agent.deep-research-planner@16" ||
+		planner.ModelPolicy != prior.ModelPolicy || planner.Limits != prior.Limits {
+		t.Fatalf("planner=%+v prior=%+v", planner, prior)
 	}
 }

@@ -14,7 +14,7 @@ import (
 
 // DefaultModel is the provider model a process falls back to when
 // NANO_CHAT_MODEL is unset.
-const DefaultModel = "aliyun/qwen-plus"
+const DefaultModel = "openrouter/qwen/qwen-plus"
 
 type PromptPurpose string
 
