@@ -90,6 +90,17 @@ class ExperimentTest(unittest.TestCase):
         for case in suite["cases"]:
             self.assertEqual(bool(case["sources"]), case["category"] != "open")
 
+    def test_v2_adds_only_conflicting_evidence_cases(self):
+        v1 = e.load_suite(e.ROOT / "evals/agent/research-v1.json")
+        v2 = e.load_suite(e.ROOT / "evals/agent/research-v2.json")
+        self.assertEqual(v1["protocol"], v2["protocol"])
+        old = {case["id"]: case for case in v1["cases"]}
+        added = [case["id"] for case in v2["cases"] if case["id"] not in old]
+        self.assertEqual(added, ["compare-self-correction", "open-debate-evidence"])
+        for case in v2["cases"]:
+            if case["id"] in old:
+                self.assertEqual(case, old[case["id"]])
+
     def test_output_files_are_create_only(self):
         import tempfile
         with tempfile.TemporaryDirectory() as folder:

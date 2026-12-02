@@ -62,6 +62,18 @@ failed setup only after checking that its Sources are terminal and no Chat
 message/Agent trial was admitted. The original preparation reservation and
 recovery record remain on disk. It cannot replace failed Agent outputs.
 
+## Suite versions
+
+- `research-v1.json` is the frozen baseline (`nano.default@25`, 20 tasks).
+- `research-v2.json` keeps all 20 v1 tasks unchanged and adds two
+  conflicting-evidence tasks: `compare-self-correction` (Self-Refine and
+  Reflexion against "Large Language Models Cannot Self-Correct Reasoning Yet")
+  and `open-debate-evidence` (open research on whether multi-agent debate
+  helps). They test whether a report presents both sides and explains the
+  conflict by experimental conditions instead of picking one. v2 pins
+  `nano.default@59`; run it with `--suite evals/agent/research-v2.json` into a new
+  output directory. v1 and v2 scores are not directly comparable.
+
 ## Process metrics
 
 After each observation the runner stores `process/<task>-<n>.json`, read from the
