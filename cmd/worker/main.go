@@ -718,7 +718,7 @@ func main() {
 	mailDone := make(chan error, 1)
 	go func() { mailDone <- mailSender.Run(ctx, config.MailPollInterval) }()
 	jobQueue := jobs.NewQueueWithTraceSink(db.Pool(), traceSink).WithMetrics(taskMetrics)
-	workerService := agentworker.NewServiceWithConcurrency(db.Pool(), jobQueue, executionHost, 5*time.Second, 210*time.Second, config.AgentInteractiveConcurrency).WithMetrics(metricsCatalog)
+	workerService := agentworker.NewServiceWithConcurrency(db.Pool(), jobQueue, executionHost, 5*time.Second, config.AgentInteractiveConcurrency).WithMetrics(metricsCatalog)
 	workerDone := make(chan error, 1)
 	go func() {
 		err := workerService.Run(ctx)
