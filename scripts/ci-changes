@@ -20,7 +20,7 @@ cd "$ROOT"
 base="${1:-}"
 head="${2:-HEAD}"
 
-all_suites=(go web web-reader document-renderer source-map-parser)
+all_suites=(go web web-reader document-renderer source-map-parser eval-scripts)
 all_services=(control-plane worker collector agent-trace-processor document-renderer web-reader nginx)
 go_services=(control-plane worker collector agent-trace-processor document-renderer)
 
@@ -79,6 +79,7 @@ else
   touches web && suites+=(web)
   touches services/web-reader infra/web-reader scripts/test-web-reader && suites+=(web-reader)
   touches services/source-map-parser scripts/test-source-map-parser && suites+=(source-map-parser)
+  touches scripts/agent-eval scripts/rag-eval scripts/test-eval-scripts && suites+=(eval-scripts)
 
   for service in "${go_services[@]}"; do
     deps=()

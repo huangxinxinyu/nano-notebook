@@ -1,4 +1,4 @@
-.PHONY: bootstrap migrate seed start stop health reset test-go test-web test-web-reader test-document-renderer test-source-map-parser ci-changes
+.PHONY: bootstrap migrate seed start stop health reset test-go test-web test-web-reader test-document-renderer test-source-map-parser test-eval-scripts ci-changes
 
 bootstrap:
 	scripts/bootstrap
@@ -35,6 +35,9 @@ test-document-renderer:
 
 test-source-map-parser:
 	scripts/test-source-map-parser
+
+test-eval-scripts:
+	scripts/test-eval-scripts
 
 ci-changes:
 	scripts/ci-changes origin/main

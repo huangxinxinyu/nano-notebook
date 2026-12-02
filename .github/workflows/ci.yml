@@ -120,11 +120,23 @@ jobs:
       - uses: actions/checkout@v4
       - run: scripts/test-source-map-parser
 
+  eval-scripts:
+    name: Eval Scripts
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.suites), 'eval-scripts')
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: scripts/test-eval-scripts
+
   # One stable check for branch protection and for Deploy to wait on:
   # skipped suites pass, failed or cancelled ones do not.
   passed:
     name: CI passed
-    needs: [changes, go, web, web-reader, document-renderer, source-map-parser]
+    needs: [changes, go, web, web-reader, document-renderer, source-map-parser, eval-scripts]
     if: always()
     runs-on: ubuntu-24.04-arm
     steps:

@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+for dir in agent-eval rag-eval; do
+  (cd "$ROOT/scripts/$dir" && python3 -m unittest -v)
+done
