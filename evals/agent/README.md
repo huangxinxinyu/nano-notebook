@@ -90,6 +90,32 @@ These metrics never change a trial's pass/fail. The report lists per-task median
 of cost and sums of repeat/loop counts so releases can be compared on cost and
 looping, not only on quality. Thresholds are in `experiment.py`.
 
+## Report depth (non-gating)
+
+`quality.py` evaluates analytical depth separately from pass/fail, using one frozen
+task-independent rubric of six binary behaviors: concept-based organization,
+cross-source synthesis (not applicable to single-paper tasks), stated evidence
+strength, key data with conditions, causal explanation, and implicit expert
+expectations. Writing style is excluded: SANRA dropped its writing item because
+human raters could not agree on it.
+
+```bash
+python3 scripts/agent-eval/quality.py depth --out <experiment> --judge-model <model>
+python3 scripts/agent-eval/quality.py compare --a <baseline> --b <candidate> --target <dir> --judge-model <model>
+python3 scripts/agent-eval/quality.py calibrate --out <experiment> --labels human-labels.json
+```
+
+- `depth` stores `depth/<task>-<n>.json` and a per-item rate per category.
+- `compare` judges each shared task's reports pairwise, once in each order, because
+  single-report scores cluster and order shifts judgments. Only an order-consistent
+  preference is a win; a flip is reported as `inconsistent`. Report lengths are
+  stored so length bias can be checked.
+- `calibrate` takes human labels `{"<task>-<n>": [true|false|null, ...]}` in rubric
+  order and reports per-item agreement and Cohen's kappa. Do not interpret depth
+  numbers for an item before its agreement with human labels is acceptable.
+- `--judge-model` is required so the judge is chosen deliberately; prefer a model
+  family different from the Agent under test.
+
 ## Binary grading
 
 Each trial passes only if it produces the requested deliverable, all task-specific
