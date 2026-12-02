@@ -115,6 +115,15 @@ python3 scripts/agent-eval/quality.py calibrate --out <experiment> --labels huma
   numbers for an item before its agreement with human labels is acceptable.
 - `--judge-model` is required so the judge is chosen deliberately; prefer a model
   family different from the Agent under test.
+- `--backend jev` grades depth with TypeSafe's Jev decision model instead of an
+  LLM. Each applicable item becomes a yes/no question; Jev returns a probability,
+  not text, and repeats exactly for the same input. Results go to `depth-jev/`
+  beside the LLM's `depth/`, with `checks` at the 0.5 cut. The key comes from
+  `TYPESAFE_API_KEY` or `--jev-key-file` (plain text). Reports must stay under
+  Jev's 32k-token state limit, so Jev backs depth only, never source-checked
+  grading. `calibrate --backend jev` adds per-item AUC and the threshold that
+  best agrees with human labels; tuned on the same labels, that agreement is
+  optimistic.
 
 ## Binary grading
 
