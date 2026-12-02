@@ -125,6 +125,38 @@ python3 scripts/agent-eval/quality.py calibrate --out <experiment> --labels huma
   best agrees with human labels; tuned on the same labels, that agreement is
   optimistic.
 
+## Task criteria score (non-gating)
+
+`research-criteria-v1.json` gives every v2 task (and so every v1 task) its own
+weighted items in two dimensions taken from DeepResearch Bench's RACE:
+comprehensiveness (did the report cover what this task needs) and insight (did it
+explain, weigh and bound what it found). The suite rubric already checks the
+task's explicit instructions, so it counts as the third dimension,
+instruction following. RACE's fourth dimension, readability, is left out: judges
+reward length and structure, and SANRA dropped its writing item for poor human
+agreement.
+
+```bash
+python3 scripts/agent-eval/quality.py criteria --out <experiment> --judge-model <model>
+```
+
+- Each item is a yes/no decision, not a 0-10 rating; binary items agree with
+  humans better. A dimension's score is the weight of its satisfied items (item
+  weights sum to 1), instruction following is the share of rubric items
+  `grade.py` passed, and the total is `100 × Σ dimension weight × dimension score`
+  with dimension weights 0.35 / 0.40 / 0.25 (comprehensiveness / insight /
+  instruction following).
+- A trial without a `grade.py` verdict has no total; run `grade.py` first.
+- `criteria-report.json` gives each task's mean, min and max over repeats, then
+  category and overall means of task means.
+- Criteria are frozen per task by prompt hash: a changed prompt is rejected until
+  its criteria are rewritten. Items must not restate rubric items, so nothing is
+  counted twice. Paper facts named in fixed-source items were checked against the
+  paper text.
+- The score never changes pass/fail. Like depth, it needs human calibration before
+  small differences are read as real; `--backend jev` stores probabilities for
+  that in `criteria-jev/`.
+
 ## Binary grading
 
 Each trial passes only if it produces the requested deliverable, all task-specific
