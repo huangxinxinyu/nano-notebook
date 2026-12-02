@@ -8,10 +8,16 @@ Three commands:
              each order; only an order-consistent preference counts as a win.
   calibrate  measure agreement between the depth judge and human labels before
              any depth number is trusted.
+
+`depth --backend jev` asks TypeSafe's Jev decision model each item as a yes/no
+question and stores the probability, not generated text: deterministic, and a
+different model family from the Agent. Its probabilities are still calibrated
+against human labels here rather than trusted as is.
 """
 import argparse
 import concurrent.futures
 import json
+import os
 from pathlib import Path
 import urllib.request
 
@@ -76,6 +82,63 @@ def ask(system, payload, gateway, model):
     return json.loads(value)
 
 
+JEV_URL = "https://api.typesafe.ai/v1/systemone"
+JEV_MODEL = "jev-1.13.0"
+# Jev requires state plus its longest question to fit in 32k tokens; Chinese runs
+# about one token per character, so stop well before that instead of truncating.
+JEV_MAX_STATE_CHARS = 24000
+
+
+def jev_key(path):
+    key = os.environ.get("TYPESAFE_API_KEY")
+    if not key and path:
+        try:
+            key = Path(path).read_text().strip()
+        except UnicodeDecodeError:
+            raise ValueError("--jev-key-file must be a plain-text file holding only the key") from None
+    if not key:
+        raise ValueError("Jev needs TYPESAFE_API_KEY or --jev-key-file")
+    return key
+
+
+def jev_questions(case):
+    """One yes/no question per applicable depth item, keyed by item id."""
+    return {item["id"]: {"type": "noul", "instructions": item["text"], "criteria": {
+        "true": "报告实质上做到了这一点，有具体内容支撑。",
+        "false": "报告没有做到，或只是出现相关标题、关键词而没有实质内容。"}}
+        for item, needed in zip(DEPTH_RUBRIC, applicable(case)) if needed}
+
+
+def ask_jev(state, questions, key, model=JEV_MODEL):
+    encoded_state = json.dumps(state, ensure_ascii=False)
+    if len(encoded_state) > JEV_MAX_STATE_CHARS:
+        raise ValueError("report too long for Jev's context; explicit review needed, no silent truncation")
+    request = urllib.request.Request(JEV_URL, json.dumps(
+        {"model": model, "state": state, "questions": questions}, ensure_ascii=False).encode(),
+        {"Content-Type": "application/json", "Accept": "application/json", "Authorization": "Bearer " + key})
+    with urllib.request.urlopen(request, timeout=120) as response:
+        return json.load(response)
+
+
+def validate_jev(response, case):
+    """Map Jev's answers back to rubric order: a probability, or None if inapplicable."""
+    expected = set(jev_questions(case))
+    answers = response.get("answers")
+    if not isinstance(answers, dict) or set(answers) != expected:
+        raise ValueError("Jev must answer exactly the applicable depth items")
+    probabilities = []
+    for item, needed in zip(DEPTH_RUBRIC, applicable(case)):
+        if not needed:
+            probabilities.append(None)
+            continue
+        answer = answers[item["id"]]
+        value = answer.get("noul") if isinstance(answer, dict) and answer.get("type") == "noul" else None
+        if type(value) not in (int, float) or not 0 <= value <= 1:
+            raise ValueError("Jev answer must be a probability")
+        probabilities.append(float(value))
+    return probabilities
+
+
 def _basis(value, count):
     basis = value.get("basis")
     if (not isinstance(basis, list) or len(basis) != count
@@ -127,9 +190,13 @@ def _provenance(model, system):
             "rubric_sha256": e.digest(json.dumps(DEPTH_RUBRIC, ensure_ascii=False, sort_keys=True).encode())}
 
 
+def depth_dir(backend):
+    return "depth" if backend == "llm" else "depth-" + backend
+
+
 def depth_one(case, number, suite, args):
     key = f'{case["id"]}-{number}'
-    target = args.out / "depth" / (key + ".json")
+    target = args.out / depth_dir(args.backend) / (key + ".json")
     if target.exists():
         return key + " already graded"
     path, observation = _completed(args.out, key)
@@ -138,6 +205,15 @@ def depth_one(case, number, suite, args):
     if observation is None:
         result = {"checks": [False if needed else None for needed in applicable(case)],
                   "basis": ["没有完成研究交付"] * len(DEPTH_RUBRIC), "method": "terminal-state"}
+        if args.backend == "jev":
+            result["probabilities"] = [0.0 if needed else None for needed in applicable(case)]
+    elif args.backend == "jev":
+        response = ask_jev({"task": _task(suite, case), "report": observation["answer"]},
+                           jev_questions(case), args.jev_key, args.judge_model)
+        probabilities = validate_jev(response, case)
+        result = {"probabilities": probabilities,
+                  "checks": [None if p is None else p >= 0.5 for p in probabilities],
+                  "method": "jev-noul", "answered_by": response.get("model"), "usage": response.get("usage")}
     else:
         mask = applicable(case)
         result = validate_depth(ask(DEPTH_SYSTEM, {
@@ -146,7 +222,8 @@ def depth_one(case, number, suite, args):
             "not_applicable": [n + 1 for n, needed in enumerate(mask) if not needed],
             "report": observation["answer"]}, args.gateway, args.judge_model), case)
         result["method"] = "llm-depth"
-    result.update({**_provenance(args.judge_model, DEPTH_SYSTEM),
+    system = DEPTH_SYSTEM if args.backend == "llm" else json.dumps(jev_questions(case), ensure_ascii=False, sort_keys=True)
+    result.update({**_provenance(args.judge_model, system),
                    "observation_sha256": e.digest(path.read_bytes()),
                    "report_chars": len(observation["answer"]) if observation else 0})
     e.save_new(target, result)
@@ -165,6 +242,10 @@ def depth_summary(cases, grades):
             values = [row["checks"][index] for row in rows if row["checks"][index] is not None]
             summary[name][item["id"]] = {"graded": len(values),
                                          "rate": sum(values) / len(values) if values else None}
+            probabilities = [row["probabilities"][index] for row in rows
+                             if "probabilities" in row and row["probabilities"][index] is not None]
+            if probabilities:
+                summary[name][item["id"]]["mean_probability"] = sum(probabilities) / len(probabilities)
     return summary
 
 
@@ -215,8 +296,32 @@ def compare_summary(pairs):
     return summary
 
 
+def auc(pairs):
+    """Probability that a human-yes report gets a higher Jev probability than a human-no one."""
+    yes = [p for h, p in pairs if h]
+    no = [p for h, p in pairs if not h]
+    if not yes or not no:
+        return None
+    wins = sum(1.0 if a > b else 0.5 if a == b else 0.0 for a in yes for b in no)
+    return wins / (len(yes) * len(no))
+
+
+def best_threshold(pairs):
+    """The cut on Jev probability that agrees most with human labels (ties: lowest cut)."""
+    if not pairs:
+        return None
+    cuts = sorted({p for _, p in pairs} | {0.5})
+    best = max(cuts, key=lambda cut: (sum((p >= cut) == h for h, p in pairs), -cut))
+    return {"threshold": best, "agreement": sum((p >= best) == h for h, p in pairs) / len(pairs)}
+
+
 def calibration(labels, grades):
-    """Judge-human agreement per item, from human labels {key: [bool|null, ...]}."""
+    """Judge-human agreement per item, from human labels {key: [bool|null, ...]}.
+
+    With Jev probabilities it also reports AUC and the best-agreeing threshold;
+    choosing that threshold on the same labels is optimistic, so label more
+    reports than you tune on before trusting it.
+    """
     result = {}
     for index, item in enumerate(DEPTH_RUBRIC):
         pairs = [(labels[key][index], grades[key]["checks"][index]) for key in labels
@@ -231,6 +336,11 @@ def calibration(labels, grades):
         expected = human_yes * judge_yes + (1 - human_yes) * (1 - judge_yes)
         kappa = None if expected == 1 else (observed - expected) / (1 - expected)
         result[item["id"]] = {"labeled": len(pairs), "agreement": observed, "kappa": kappa}
+        scored = [(labels[key][index], grades[key]["probabilities"][index]) for key in labels
+                  if key in grades and "probabilities" in grades[key]
+                  and labels[key][index] is not None and grades[key]["probabilities"][index] is not None]
+        if scored:
+            result[item["id"]].update({"auc": auc(scored), "best": best_threshold(scored)})
     return result
 
 
@@ -251,11 +361,12 @@ def _run(tasks):
 def depth(args):
     suite = json.loads((args.out / "suite.json").read_text())
     _run([(depth_one, case, n, suite, args) for case in suite["cases"] for n in range(1, suite["repeats"] + 1)])
-    grades = {path.stem: json.loads(path.read_text()) for path in sorted((args.out / "depth").glob("*.json"))}
+    folder = depth_dir(args.backend)
+    grades = {path.stem: json.loads(path.read_text()) for path in sorted((args.out / folder).glob("*.json"))}
     if len(grades) == len(suite["cases"]) * suite["repeats"]:
         summary = depth_summary(suite["cases"], grades)
-        e.save_new(args.out / "depth-report.json", {"provenance": _provenance(args.judge_model, DEPTH_SYSTEM),
-                                                    "summary": summary})
+        e.save_new(args.out / (folder + "-report.json"), {"backend": args.backend, "judge_model": args.judge_model,
+                                                          "summary": summary})
         print(json.dumps(summary["overall"], ensure_ascii=False))
 
 
@@ -276,7 +387,8 @@ def compare(args):
 
 def calibrate(args):
     labels = json.loads(args.labels.read_text())
-    grades = {path.stem: json.loads(path.read_text()) for path in sorted((args.out / "depth").glob("*.json"))}
+    grades = {path.stem: json.loads(path.read_text())
+              for path in sorted((args.out / depth_dir(args.backend)).glob("*.json"))}
     print(json.dumps(calibration(labels, grades), ensure_ascii=False, indent=2))
 
 
@@ -290,7 +402,15 @@ def main():
     parser.add_argument("--labels", type=Path, help="human labels JSON (calibrate)")
     parser.add_argument("--gateway", default="http://127.0.0.1:56666")
     parser.add_argument("--judge-model", help="prefer a different model family from the Agent under test")
+    parser.add_argument("--backend", choices=["llm", "jev"], default="llm", help="depth and calibrate only")
+    parser.add_argument("--jev-key-file", help="file holding the TypeSafe API key; TYPESAFE_API_KEY wins")
     args = parser.parse_args()
+    if args.backend == "jev":
+        if args.command == "compare":
+            parser.error("compare uses the LLM judge; Jev backs depth only")
+        args.judge_model = args.judge_model or JEV_MODEL
+        if args.command == "depth":
+            args.jev_key = jev_key(args.jev_key_file)
     if args.command in {"depth", "compare"} and not args.judge_model:
         parser.error("--judge-model is required; choose it explicitly")
     if args.command in {"depth", "calibrate"} and not args.out:
