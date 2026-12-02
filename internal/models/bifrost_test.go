@@ -512,3 +512,16 @@ func TestBifrostClientNamesATruncatedToolCallAndKeepsItsUsage(t *testing.T) {
 		t.Fatalf("metadata=%+v", outcome.Metadata)
 	}
 }
+
+func TestBifrostClientExplainsMalformedToolArgumentsForTheRetry(t *testing.T) {
+	_, err := decideAgainstStatus(t, http.StatusOK, nil, `{
+		"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"call_1","type":"function","function":{"name":"request_user_input","arguments":"{\"questions\":[{\"label\":\"辨析\"4亿中产\"的口径\"}]}"}}]},"finish_reason":"tool_calls"}],
+		"usage":{"prompt_tokens":10,"completion_tokens":20,"total_tokens":30}
+	}`)
+	requireModelErrorKind(t, err, ErrorInvalidResponse)
+	for _, want := range []string{"arguments of request_user_input are not one JSON object", "invalid character", "「」"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("err=%v missing %q", err, want)
+		}
+	}
+}

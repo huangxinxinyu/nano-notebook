@@ -416,8 +416,25 @@ func (c *BifrostClient) request(ctx context.Context, request ModelRequest) (outc
 				var input map[string]json.RawMessage
 				providerCallID := strings.TrimSpace(call.ID)
 				_, duplicateID := providerCallIDs[providerCallID]
-				if providerCallID == "" || duplicateID || call.Type != "function" || strings.TrimSpace(call.Function.Name) == "" || json.Unmarshal([]byte(call.Function.Arguments), &input) != nil || input == nil {
-					return ModelOutcome{Metadata: usage}, &ModelError{Kind: ErrorInvalidResponse, Err: errors.New("invalid Bifrost tool call")}
+				reason := ""
+				switch {
+				case providerCallID == "":
+					reason = "a tool call has no id"
+				case duplicateID:
+					reason = "two tool calls share the id " + providerCallID
+				case call.Type != "function":
+					reason = fmt.Sprintf("tool call type is %q, not \"function\"", call.Type)
+				case strings.TrimSpace(call.Function.Name) == "":
+					reason = "a tool call has no function name"
+				default:
+					if err := json.Unmarshal([]byte(call.Function.Arguments), &input); err != nil {
+						reason = fmt.Sprintf("arguments of %s are not one JSON object (%d bytes): %v; %s", call.Function.Name, len(call.Function.Arguments), err, strictJSONArgumentsHint)
+					} else if input == nil {
+						reason = fmt.Sprintf("arguments of %s are null", call.Function.Name)
+					}
+				}
+				if reason != "" {
+					return ModelOutcome{Metadata: usage}, &ModelError{Kind: ErrorInvalidResponse, Err: errors.New("invalid Bifrost tool call: " + reason)}
 				}
 				if requiredName := strings.TrimSpace(request.RequiredActionName); requiredName != "" && call.Function.Name != requiredName {
 					return ModelOutcome{Metadata: usage}, &ModelError{Kind: ErrorInvalidResponse, Err: errors.New("Bifrost proposal violated required Action")}
@@ -482,6 +499,11 @@ func providerErrorExcerpt(body []byte) string {
 
 // providerStatusError separates refusals that will repeat from failures worth
 // another Attempt, and carries how long a rate limit asks the caller to wait.
+// strictJSONArgumentsHint is returned with malformed tool arguments so the
+// retry knows what to change. Unescaped ASCII quotes inside Chinese text and
+// arrays sent as JSON strings are the failures seen from DeepSeek V4 Pro.
+const strictJSONArgumentsHint = "write arrays and objects as JSON values, not as strings, and never put an unescaped double quote inside a string (quote Chinese terms with 「」)"
+
 func providerStatusError(response *http.Response, body []byte) *ModelError {
 	cause := fmt.Errorf("Bifrost status %d: %s", response.StatusCode, providerErrorExcerpt(body))
 	switch status := response.StatusCode; {
