@@ -47,6 +47,8 @@ if [ -n "$unformatted" ]; then
   exit 1
 fi
 packages="$(go list ./... | grep -v '/web/node_modules/')"
-go test -count=1 $packages
+# internal/app alone runs ~8 minutes of PostgreSQL integration tests, close to
+# go test's 10-minute default; slower runners crossed it.
+go test -count=1 -timeout 30m $packages
 go vet $packages
 go build ./cmd/control-plane ./cmd/worker ./cmd/migrate ./cmd/collector ./cmd/platform-grant
