@@ -112,11 +112,23 @@ func (p *FranzKafkaProducer) BufferedBytes() int64 {
 	return p.client.BufferedProduceBytes()
 }
 
+// Ping retries until a broker answers or ctx ends. A refused connection fails
+// at once, and right after a host boot the broker is often still starting.
 func (p *FranzKafkaProducer) Ping(ctx context.Context) error {
 	if p == nil || p.client == nil {
 		return errors.New("nil Agent Trace franz-go producer")
 	}
-	return p.client.Ping(ctx)
+	for {
+		err := p.client.Ping(ctx)
+		if err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(kafkaPingRetryInterval):
+		}
+	}
 }
 
 func (p *FranzKafkaProducer) Close() {

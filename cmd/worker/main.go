@@ -439,7 +439,7 @@ func main() {
 		DeliveryTimeout: 10 * time.Second, Linger: 5 * time.Millisecond,
 	})
 	if err == nil {
-		readyCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		readyCtx, cancel := context.WithTimeout(ctx, agentbatch.DefaultKafkaTraceReadinessTimeout)
 		err = purgeKafkaProducer.Ping(readyCtx)
 		cancel()
 	}
