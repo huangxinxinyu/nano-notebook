@@ -196,6 +196,7 @@ func NanoToolCapabilities() map[string]agentcatalog.ToolCapability {
 		"search_text":              {Scheduling: agentcatalog.ToolParallel},
 		"record_claim":             {Scheduling: agentcatalog.ToolParallel},
 		"request_user_input":       {Scheduling: agentcatalog.ToolOrderedSync},
+		"submit_research_plan":     {Scheduling: agentcatalog.ToolOrderedSync},
 		"save_url_as_source":       {Scheduling: agentcatalog.ToolOrderedSync},
 		"rewrite_todo_list":        {Scheduling: agentcatalog.ToolOrderedSync},
 		"run_python":               {Scheduling: agentcatalog.ToolOrderedSync},
@@ -252,7 +253,7 @@ func ResearchPlannerExecutorCapability() agentcatalog.ExecutorCapability {
 			agentcatalog.MustParseReference("research.plan-result@1"):  true,
 		},
 		Skills: map[agentcatalog.Reference]bool{agentcatalog.MustParseReference("skill.grill-me@1"): true},
-		Tools:  map[string]bool{"read_skill": true, "request_user_input": true, "web_search": true},
+		Tools:  map[string]bool{"read_skill": true, "request_user_input": true, "submit_research_plan": true, "web_search": true},
 		MaxLimits: agentcatalog.Limits{
 			ModelCalls: 16, Actions: 12, ActionBatch: 3, ContextBytes: 524288, ResultBytes: 131072, Attempts: 3,
 		},

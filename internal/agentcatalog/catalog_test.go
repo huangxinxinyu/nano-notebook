@@ -14,7 +14,7 @@ func TestEmbeddedCatalogContainsSprint11ProductionAgents(t *testing.T) {
 		t.Fatal(err)
 	}
 	definitions := catalog.Definitions()
-	if got, want := len(definitions), 90; got != want {
+	if got, want := len(definitions), 91; got != want {
 		t.Fatalf("definitions=%d want=%d", got, want)
 	}
 	want := map[string]struct {
@@ -342,6 +342,10 @@ func TestEmbeddedCatalogContainsSprint11ProductionAgents(t *testing.T) {
 		"chat.leader@10": {
 			executor: "chat_leader", model: "agent.chat-default@4",
 			tools: []string{"calculate", "current_time", "discover_sources", "read_source", "rewrite_todo_list", "search_evidence", "search_text", "update_todo_status"},
+		},
+		"research.planner@21": {
+			executor: "research_planner", model: "agent.deep-research-deepseek@3",
+			tools: []string{"read_skill", "request_user_input", "submit_research_plan", "web_search"},
 		},
 		"research.planner@18": {
 			executor: "research_planner", model: "agent.deep-research-deepseek@3",
@@ -1074,5 +1078,29 @@ func TestReleaseDRB1RunsResearchRootOnProSubagentsOnFlashAndKeepsEveryOtherRoot(
 		if executor.Prompts[role] != prompt {
 			t.Fatalf("prompt %s changed: %s -> %s", role, prompt, executor.Prompts[role])
 		}
+	}
+}
+
+func TestReleaseV64HandsThePlanOverThroughATool(t *testing.T) {
+	catalog, err := LoadEmbedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, ok := catalog.ResolveRelease(MustParseReference("nano.default@64"))
+	previous, previousOK := catalog.ResolveRelease(MustParseReference("nano.default@63"))
+	if !ok || !previousOK || len(release.Roots) != len(previous.Roots) {
+		t.Fatalf("release=%+v previous=%+v", release, previous)
+	}
+	for root, reference := range release.Roots {
+		if want := previous.Roots[root]; root != "research_planner" && reference != want {
+			t.Fatalf("%s changed: %s -> %s", root, want, reference)
+		}
+	}
+	planner, ok := catalog.ResolveDefinition(release.Roots["research_planner"])
+	prior, priorOK := catalog.ResolveDefinition(previous.Roots["research_planner"])
+	if !ok || !priorOK || planner.Version != 21 || planner.Prompts["planner"].String() != "agent.deep-research-planner@17" ||
+		planner.ModelPolicy != prior.ModelPolicy || planner.Limits != prior.Limits || fmt.Sprint(planner.Skills) != fmt.Sprint(prior.Skills) ||
+		strings.Join(planner.Tools, ",") != "read_skill,request_user_input,submit_research_plan,web_search" {
+		t.Fatalf("planner=%+v prior=%+v", planner, prior)
 	}
 }
