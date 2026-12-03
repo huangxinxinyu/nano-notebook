@@ -128,17 +128,26 @@ func (e *ModelError) Unwrap() error {
 
 // openRouterProviderRouting is OpenRouter's per-request provider preference.
 type openRouterProviderRouting struct {
+	Order          []string `json:"order,omitempty"`
 	Only           []string `json:"only"`
 	AllowFallbacks bool     `json:"allow_fallbacks"`
 }
 
-// openRouterProviderPins keeps DeepSeek on one fp8 host. OpenRouter otherwise
+// openRouterProviderPins keeps DeepSeek on fp8 hosts. OpenRouter otherwise
 // routes each request by price across hosts that differ in quantization and
 // uptime. qwen/qwen-plus has only Alibaba as a host, so it needs no pin.
-// With fallbacks off, a StreamLake outage fails Research calls rather than
-// moving them to another host.
+//
+// Pro tries its hosts in order and moves to the next only when one fails, so
+// calls stay on the first host and keep its prompt cache. It had a single
+// host until StreamLake stopped serving Pro on 2026-12-03 and every Pro call
+// came back 404 "No allowed providers are available". Baidu, SiliconFlow and
+// DeepInfra were probed that day: each returns tool calls and no reasoning
+// tokens with reasoning_effort "none". Flash still has StreamLake as its only
+// host, and an outage there fails Flash calls.
 var openRouterProviderPins = map[string]*openRouterProviderRouting{
-	"openrouter/deepseek/deepseek-v4-pro":   {Only: []string{"streamlake"}, AllowFallbacks: false},
+	"openrouter/deepseek/deepseek-v4-pro": {
+		Order: []string{"baidu", "siliconflow", "deepinfra"}, Only: []string{"baidu", "siliconflow", "deepinfra"}, AllowFallbacks: true,
+	},
 	"openrouter/deepseek/deepseek-v4-flash": {Only: []string{"streamlake"}, AllowFallbacks: false},
 }
 
