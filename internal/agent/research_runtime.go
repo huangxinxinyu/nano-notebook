@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/huangxinxinyu/nano-notebook/internal/agentcatalog"
@@ -846,7 +847,7 @@ func (r *ResearchRuntime) PublishFinal(ctx context.Context, attempt Attempt, dra
 		return err
 	}
 	messageID := "msg_" + uuid.NewString()
-	if _, err := tx.Exec(ctx, `insert into chat_messages(id,chat_id,role,content) values($1,$2,'assistant',$3)`, messageID, chatID, reportText); err != nil {
+	if _, err := tx.Exec(ctx, `insert into chat_messages(id,chat_id,role,content) values($1,$2,'assistant',$3)`, messageID, chatID, researchReportChatMessage(reportText)); err != nil {
 		return err
 	}
 	if tag, err := tx.Exec(ctx, `update agent_runs set status='completed',output_message_id=$2,finished_at=now(),updated_at=now() where id=$1 and status='running' and output_message_id is null`, attempt.RunID, messageID); err != nil || tag.RowsAffected() != 1 {
@@ -1694,4 +1695,23 @@ func rewriteResearchReportLinks(report string, eligible map[string]bool) (string
 		return link[1:end]
 	})
 	return rewritten, removed
+}
+
+// chatMessageMaxRunes is the chat_messages.content check constraint. A
+// Research report may be far longer (a Final Draft checkpoint allows 512 KiB),
+// and it is stored whole in research_report_versions and the Run result.
+const chatMessageMaxRunes = 65536
+
+const researchReportChatTruncationNote = "\n\n…[The report continues; the full text is in the Research report. / 报告未完，全文见 Research 报告。]"
+
+// researchReportChatMessage is the chat message that announces a published
+// report: the report itself when it fits, otherwise its beginning and a note
+// pointing at the full report. A report over the chat limit once failed a
+// completed DeepResearch Bench Run at publication.
+func researchReportChatMessage(report string) string {
+	if utf8.RuneCountInString(report) <= chatMessageMaxRunes {
+		return report
+	}
+	keep := chatMessageMaxRunes - utf8.RuneCountInString(researchReportChatTruncationNote)
+	return string([]rune(report)[:keep]) + researchReportChatTruncationNote
 }

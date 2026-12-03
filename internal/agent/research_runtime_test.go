@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/huangxinxinyu/nano-notebook/internal/agentcatalog"
 	"github.com/huangxinxinyu/nano-notebook/internal/models"
@@ -454,5 +455,21 @@ func TestReaderSubagentCannotFinishWithoutClaimCards(t *testing.T) {
 	other := Execution{ParentRunID: "run_parent", SubagentTask: "Compare the two papers."}
 	if _, err := runtime.PrepareDecisionResponse(context.Background(), other, CheckpointPrefix{}, final); err != nil {
 		t.Fatalf("non-reader child err=%v", err)
+	}
+}
+
+func TestResearchReportChatMessageFitsTheChatLimit(t *testing.T) {
+	short := "# Report\n\nshort"
+	if got := researchReportChatMessage(short); got != short {
+		t.Fatalf("short report changed: %q", got)
+	}
+	long := strings.Repeat("老", chatMessageMaxRunes+10)
+	got := researchReportChatMessage(long)
+	if n := utf8.RuneCountInString(got); n != chatMessageMaxRunes || !utf8.ValidString(got) || !strings.HasSuffix(got, researchReportChatTruncationNote) || !strings.HasPrefix(got, "老老老") {
+		t.Fatalf("runes=%d valid=%v suffix=%v", n, utf8.ValidString(got), strings.HasSuffix(got, researchReportChatTruncationNote))
+	}
+	exact := strings.Repeat("a", chatMessageMaxRunes)
+	if got := researchReportChatMessage(exact); got != exact {
+		t.Fatal("a report exactly at the limit was truncated")
 	}
 }
