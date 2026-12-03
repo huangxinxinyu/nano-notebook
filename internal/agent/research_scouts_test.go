@@ -38,3 +38,33 @@ func TestResearchScoutTaskSearchesOpenlyWithoutReading(t *testing.T) {
 		t.Fatal("a scout must not be held to the reader card gate")
 	}
 }
+
+func TestResearchScoutDecisionsAreCappedOnExecutorV51Only(t *testing.T) {
+	scoutTask := researchScoutSpawnInput([]researchScoutQuestion{{Number: 1, Text: "q"}}, 51).Message
+	if !strings.Contains(scoutTask, "You have 3 search decisions") ||
+		strings.Contains(researchScoutSpawnInput([]researchScoutQuestion{{Number: 1, Text: "q"}}, 50).Message, "search decisions") ||
+		strings.Contains(researchScoutSpawnInput([]researchScoutQuestion{{Number: 1, Text: "q"}}, 52).Message, "search decisions") {
+		t.Fatal("scout decision budget is not stated on executor v51 only")
+	}
+	execution := func(config, parent, task string) Execution {
+		return Execution{AgentConfigID: config, ParentRunID: parent, SubagentTask: task, ActionDecisionLimit: 199}
+	}
+	for _, test := range []struct {
+		name string
+		in   Execution
+		want int
+	}{
+		{"v51 scout", execution("research.executor@51", "run_root", scoutTask), researchScoutDecisionLimit},
+		{"v50 scout", execution("research.executor@50", "run_root", scoutTask), 199},
+		{"v52 scout", execution("research.executor@52", "run_root", scoutTask), 199},
+		{"v51 root", execution("research.executor@51", "", ""), 199},
+		{"v51 reader", execution("research.executor@51", "run_root", "Read https://example.com"), 199},
+	} {
+		if got := capResearchScoutDecisions(test.in).ActionDecisionLimit; got != test.want {
+			t.Fatalf("%s: limit=%d want=%d", test.name, got, test.want)
+		}
+	}
+	if got := capResearchScoutDecisions(Execution{AgentConfigID: "research.executor@51", ParentRunID: "run_root", SubagentTask: scoutTask, ActionDecisionLimit: 2}).ActionDecisionLimit; got != 2 {
+		t.Fatalf("cap raised a lower limit to %d", got)
+	}
+}

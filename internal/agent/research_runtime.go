@@ -213,7 +213,7 @@ func (r *ResearchRuntime) Load(ctx context.Context, attempt Attempt) (Execution,
 	if err := tx.Commit(ctx); err != nil {
 		return Execution{}, err
 	}
-	return execution, nil
+	return capResearchScoutDecisions(execution), nil
 }
 
 func (r *ResearchRuntime) RecordModelUsage(ctx context.Context, attempt Attempt, usage models.ModelCallMetadata) error {
