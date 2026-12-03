@@ -14,7 +14,7 @@ func TestEmbeddedCatalogContainsSprint11ProductionAgents(t *testing.T) {
 		t.Fatal(err)
 	}
 	definitions := catalog.Definitions()
-	if got, want := len(definitions), 92; got != want {
+	if got, want := len(definitions), 93; got != want {
 		t.Fatalf("definitions=%d want=%d", got, want)
 	}
 	want := map[string]struct {
@@ -342,6 +342,10 @@ func TestEmbeddedCatalogContainsSprint11ProductionAgents(t *testing.T) {
 		"chat.leader@10": {
 			executor: "chat_leader", model: "agent.chat-default@4",
 			tools: []string{"calculate", "current_time", "discover_sources", "read_source", "rewrite_todo_list", "search_evidence", "search_text", "update_todo_status"},
+		},
+		"research.planner@22": {
+			executor: "research_planner", model: "agent.deep-research-deepseek@3",
+			tools: []string{"ask_member", "propose_research_plan", "read_skill", "web_search"},
 		},
 		"research.planner@21": {
 			executor: "research_planner", model: "agent.deep-research-deepseek@3",
@@ -1130,5 +1134,29 @@ func TestReleaseV65EndsSubagentsWhoseBudgetIsSpent(t *testing.T) {
 		strings.Join(executor.Tools, ",") != strings.Join(prior.Tools, ",") || fmt.Sprint(executor.Skills) != fmt.Sprint(prior.Skills) ||
 		fmt.Sprint(executor.Prompts) != fmt.Sprint(prior.Prompts) {
 		t.Fatalf("executor=%+v prior=%+v", executor, prior)
+	}
+}
+
+func TestReleaseV66HandsThePlanOverAsMarkdown(t *testing.T) {
+	catalog, err := LoadEmbedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, ok := catalog.ResolveRelease(MustParseReference("nano.default@66"))
+	previous, previousOK := catalog.ResolveRelease(MustParseReference("nano.default@65"))
+	if !ok || !previousOK || len(release.Roots) != len(previous.Roots) {
+		t.Fatalf("release=%+v previous=%+v", release, previous)
+	}
+	for root, reference := range release.Roots {
+		if want := previous.Roots[root]; root != "research_planner" && reference != want {
+			t.Fatalf("%s changed: %s -> %s", root, want, reference)
+		}
+	}
+	planner, ok := catalog.ResolveDefinition(release.Roots["research_planner"])
+	prior, priorOK := catalog.ResolveDefinition(previous.Roots["research_planner"])
+	if !ok || !priorOK || planner.Version != 22 || planner.Prompts["planner"].String() != "agent.deep-research-planner@18" ||
+		planner.ModelPolicy != prior.ModelPolicy || planner.Limits != prior.Limits || fmt.Sprint(planner.Skills) != fmt.Sprint(prior.Skills) ||
+		strings.Join(planner.Tools, ",") != "ask_member,propose_research_plan,read_skill,web_search" {
+		t.Fatalf("planner=%+v prior=%+v", planner, prior)
 	}
 }

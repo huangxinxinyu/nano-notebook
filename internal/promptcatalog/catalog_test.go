@@ -29,7 +29,7 @@ func TestEmbeddedCatalogContainsEveryProductionPrompt(t *testing.T) {
 		"agent.studio-data-table":                     "studio_data_table_result.v1",
 		"source-processing.image-evidence-normalizer": "image_evidence_regions.v1",
 	}
-	const extraVersions = 44 // chat composer upgrades plus final deep Research planner/executor/reporter/compactor upgrades, alongside their @1s
+	const extraVersions = 45 // chat composer upgrades plus final deep Research planner/executor/reporter/compactor upgrades, alongside their @1s
 	if got := len(catalog.Versions()); got != len(want)+extraVersions {
 		t.Fatalf("versions=%d want=%d", got, len(want)+extraVersions)
 	}
@@ -317,6 +317,23 @@ func TestPlannerV17SubmitsThePlanThroughATool(t *testing.T) {
 	for _, removed := range []string{"Return only one JSON object", "clarifying_questions"} {
 		if strings.Contains(prompt.Content, removed) {
 			t.Fatalf("planner v17 still says %q", removed)
+		}
+	}
+}
+
+func TestPlannerV18WritesThePlanAndQuestionsAsMarkdown(t *testing.T) {
+	prompt, ok := MustLoadEmbedded().Resolve("agent.deep-research-planner", 18)
+	if !ok || prompt.Contract != "research_plan_markdown.v1" {
+		t.Fatalf("planner v18=%+v ok=%v", prompt, ok)
+	}
+	for _, required := range []string{"calling `propose_research_plan`", "Ask with `ask_member`", "## Research questions", "## Completion criteria", "`[x]`", "make it alone", "Scouting is shallow", "Settled by:"} {
+		if !strings.Contains(prompt.Content, required) {
+			t.Fatalf("planner v18 is missing %q", required)
+		}
+	}
+	for _, removed := range []string{"submit_research_plan", "request_user_input", "strict JSON", "clarifying_questions"} {
+		if strings.Contains(prompt.Content, removed) {
+			t.Fatalf("planner v18 still says %q", removed)
 		}
 	}
 }
