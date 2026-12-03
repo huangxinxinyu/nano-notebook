@@ -114,7 +114,7 @@ func TestControllerPlanMutationRemainsAvailableWithoutDedicatedBudget(t *testing
 	}
 }
 
-func TestControllerRecoversToolCallNotAdvertisedForCurrentDecision(t *testing.T) {
+func TestControllerAnswersToolCallNotOfferedForCurrentDecision(t *testing.T) {
 	executionOrder := make([]string, 0, 1)
 	registry, err := NewActionRegistry(
 		&unavailableRecordingAction{recordingAction: recordingAction{name: "hidden", order: &executionOrder}},
@@ -128,8 +128,11 @@ func TestControllerRecoversToolCallNotAdvertisedForCurrentDecision(t *testing.T)
 		limit:                 1,
 	}
 	model := &decisionModelStub{decisions: []models.ModelDecision{
-		{Proposal: &models.ActionProposalBatch{Actions: []models.ActionProposal{{Name: "hidden", Input: json.RawMessage(`{"value":"must-not-run"}`)}}}},
-		{Proposal: &models.ActionProposalBatch{Actions: []models.ActionProposal{{Name: "calculate", Input: json.RawMessage(`{"operation":"add","operands":["1","2"]}`)}}}},
+		{Proposal: &models.ActionProposalBatch{Actions: []models.ActionProposal{
+			{Name: "hidden", Input: json.RawMessage(`{"value":"must-not-run"}`)},
+			{Name: "calculate", Input: json.RawMessage(`{"operation":"add","operands":["1","2"]}`)},
+		}}},
+		{Proposal: &models.ActionProposalBatch{Actions: []models.ActionProposal{{Name: "not_a_tool", Input: json.RawMessage(`{}`)}}}},
 		{Final: &models.FinalDraft{Text: "recovered"}},
 	}}
 
@@ -137,16 +140,27 @@ func TestControllerRecoversToolCallNotAdvertisedForCurrentDecision(t *testing.T)
 		t.Fatal(err)
 	}
 	if len(executionOrder) != 0 {
-		t.Fatalf("unadvertised Action executed: %v", executionOrder)
+		t.Fatalf("unoffered Action executed: %v", executionOrder)
 	}
-	if len(model.requests) != 3 || definitionNames(model.requests[0].ActionDefinitions) != "calculate" ||
-		definitionNames(model.requests[1].ActionDefinitions) != "calculate" {
-		t.Fatalf("request definitions = %#v", model.requests)
+	prefix, err := LoadCheckpointPrefix(context.Background(), runtime.checkpoints)
+	if err != nil || len(prefix.Proposals) != 1 || len(prefix.Proposals[0].Actions) != 2 {
+		t.Fatalf("prefix=%+v err=%v", prefix, err)
 	}
-	recoveryMessages := model.requests[1].Messages
-	if len(recoveryMessages) == 0 || !strings.Contains(recoveryMessages[len(recoveryMessages)-1].Content, "hidden") ||
-		!strings.Contains(recoveryMessages[len(recoveryMessages)-1].Content, "calculate") {
-		t.Fatalf("recovery mapping detail = %+v", recoveryMessages)
+	hidden, calculate := prefix.Proposals[0].Actions[0], prefix.Proposals[0].Actions[1]
+	if hidden.Result == nil || hidden.Result.Status != ActionDomainError || hidden.Result.Error == nil || hidden.Result.Error.Code != "tool_unavailable" ||
+		!strings.Contains(hidden.Result.Error.Suggestion, "calculate") {
+		t.Fatalf("hidden result=%+v", hidden.Result)
+	}
+	if calculate.Result == nil || calculate.Result.Status != ActionSucceeded {
+		t.Fatalf("calculate result=%+v", calculate.Result)
+	}
+	// A name the Agent has no Tool for is still sent back for a retry.
+	if len(model.requests) != 3 {
+		t.Fatalf("requests=%d", len(model.requests))
+	}
+	recoveryMessages := model.requests[2].Messages
+	if len(recoveryMessages) == 0 || !strings.Contains(recoveryMessages[len(recoveryMessages)-1].Content, "not_a_tool") {
+		t.Fatalf("recovery detail = %+v", recoveryMessages)
 	}
 	if len(runtime.published) != 1 || runtime.published[0].Text != "recovered" || len(runtime.failed) != 0 {
 		t.Fatalf("published=%v failed=%v", runtime.published, runtime.failed)
