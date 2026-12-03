@@ -29,7 +29,7 @@ func TestEmbeddedCatalogContainsEveryProductionPrompt(t *testing.T) {
 		"agent.studio-data-table":                     "studio_data_table_result.v1",
 		"source-processing.image-evidence-normalizer": "image_evidence_regions.v1",
 	}
-	const extraVersions = 43 // chat composer upgrades plus final deep Research planner/executor/reporter/compactor upgrades, alongside their @1s
+	const extraVersions = 44 // chat composer upgrades plus final deep Research planner/executor/reporter/compactor upgrades, alongside their @1s
 	if got := len(catalog.Versions()); got != len(want)+extraVersions {
 		t.Fatalf("versions=%d want=%d", got, len(want)+extraVersions)
 	}
@@ -300,6 +300,24 @@ func TestPlannerV16AsksForStrictJSONArguments(t *testing.T) {
 	for _, required := range []string{"Scouting is shallow", "never write the ASCII double quote character", "never as strings that contain JSON", "「」"} {
 		if !strings.Contains(prompt.Content, required) {
 			t.Fatalf("planner v16 is missing %q", required)
+		}
+	}
+}
+
+func TestExecutorV20ResearchesFirstThenWritesTheReportOnce(t *testing.T) {
+	prompt, ok := MustLoadEmbedded().Resolve("agent.deep-research-executor", 20)
+	previous, previousOK := MustLoadEmbedded().Resolve("agent.deep-research-executor", 19)
+	if !ok || !previousOK || prompt.Contract != previous.Contract {
+		t.Fatalf("executor v20=%+v ok=%v", prompt, ok)
+	}
+	for _, required := range []string{"research first, then write", "This is the last point for new discovery", "Write each section once", "without reading it back", "Review once", "write `review.md` again", "Do not read `report.md` back", "most likely to disagree", "state a position"} {
+		if !strings.Contains(prompt.Content, required) {
+			t.Fatalf("executor v20 is missing %q", required)
+		}
+	}
+	for _, removed := range []string{"Before drafting a section, read the section before it", "re-read the sections before and after it"} {
+		if strings.Contains(prompt.Content, removed) {
+			t.Fatalf("executor v20 still contains %q", removed)
 		}
 	}
 }
