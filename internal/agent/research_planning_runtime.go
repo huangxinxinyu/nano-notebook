@@ -115,7 +115,12 @@ func (r *ResearchPlanningRuntime) BuildDecisionRequest(ctx context.Context, exec
 	if hint := memberLanguageHint(requestText); hint != "" {
 		system += "\n\n" + hint
 	}
-	system += "\n\n" + researchPlanOutputContract
+	submission := isResearchPlanSubmissionExecution(execution)
+	if submission {
+		system += "\n\n" + researchPlanSubmissionContract
+	} else {
+		system += "\n\n" + researchPlanOutputContract
+	}
 	turns, err := r.planningLaneTurns(ctx, execution, prefix, requestText)
 	if err != nil {
 		return models.ModelRequest{}, err
@@ -126,7 +131,22 @@ func (r *ResearchPlanningRuntime) BuildDecisionRequest(ctx context.Context, exec
 	}
 	request := buildProjectedRequest(execution, system, lane, definitions)
 	request.InvocationPolicy = execution.ModelInvocation
+	if submission && !offersAction(definitions, submitResearchPlanActionName) {
+		// Once the Action budget is spent no tool is offered, the submit
+		// tool included. The note goes last so the system prefix stays
+		// cached.
+		request.Messages = append(request.Messages, models.ModelMessage{Role: models.RoleSystem, Content: researchPlanToolsClosedContract})
+	}
 	return request, nil
+}
+
+func offersAction(definitions []models.ActionDefinition, name string) bool {
+	for _, definition := range definitions {
+		if definition.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // planningLaneTurns projects the whole planning conversation: the original
@@ -218,6 +238,14 @@ func memberLanguageHint(request string) string {
 // that otherwise write the plan as a Markdown document see it.
 const researchPlanOutputContract = "Output contract: your Final message is the plan JSON object itself, starting with { and ending with }. Write no heading, preface, summary, Markdown, or code fence around it; the Member reads the plan rendered from that object."
 
+// researchPlanSubmissionContract replaces it from planner v21, where the plan
+// is the arguments of submit_research_plan.
+const researchPlanSubmissionContract = "Output contract: hand the finished plan over by calling submit_research_plan alone, with the plan fields as its arguments. That call ends planning. Never write the plan, a heading, or a summary of it in your message text."
+
+// researchPlanToolsClosedContract tells a v21 planner whose Action budget is
+// spent that its answer must now be the plan text itself.
+const researchPlanToolsClosedContract = "No tools are offered for this decision because the planning budget is spent, so submit_research_plan is unavailable. Do not ask the Member anything more: record open choices as assumptions in scope. Your message is now the plan JSON object itself, starting with { and ending with }, with the fields submit_research_plan takes. Write no heading, Markdown, or code fence around it."
+
 func researchPlanningContext(now time.Time, timeZone string) string {
 	location, err := time.LoadLocation(timeZone)
 	if err != nil {
@@ -227,12 +255,37 @@ func researchPlanningContext(now time.Time, timeZone string) string {
 	return fmt.Sprintf("Operational planning context: the current date is %s in %s. This is supplied to prevent stale or fabricated dates; it does not create a date cutoff unless the Member requested one.", now.In(location).Format("2006-01-02"), timeZone)
 }
 
-func (*ResearchPlanningRuntime) PrepareDecisionResponse(_ context.Context, _ Execution, _ CheckpointPrefix, decision models.ModelDecision) (models.ModelDecision, error) {
+func (*ResearchPlanningRuntime) PrepareDecisionResponse(_ context.Context, execution Execution, _ CheckpointPrefix, decision models.ModelDecision) (models.ModelDecision, error) {
+	submission := isResearchPlanSubmissionExecution(execution)
+	if submission {
+		// A submit_research_plan call is the plan Final: nothing is
+		// executed and no further model call is made. This also takes a
+		// submit written as text markup after the tools were closed.
+		plan, submitted, err := submittedResearchPlan(decision.Proposal)
+		if err != nil {
+			return models.ModelDecision{}, fmt.Errorf("%w; call submit_research_plan again with every field fixed", err)
+		}
+		if submitted {
+			return models.ModelDecision{Final: &models.FinalDraft{Text: string(plan)}}, nil
+		}
+	}
 	if decision.Final == nil {
 		return decision, nil
 	}
-	plan, err := ValidateResearchPlanJSON(researchPlanCandidate(decision.Final.Text))
+	candidate := researchPlanCandidate(decision.Final.Text)
+	var plan json.RawMessage
+	var err error
+	if submission && json.Valid([]byte(candidate)) {
+		// A v21 plan written as text has the submit fields, so it is
+		// read the same way as the tool arguments.
+		plan, err = researchPlanFromSubmission(json.RawMessage(candidate))
+	} else {
+		plan, err = ValidateResearchPlanJSON(candidate)
+	}
 	if err != nil {
+		if submission {
+			return models.ModelDecision{}, fmt.Errorf("%w; your message began with %q. Hand the plan over by calling submit_research_plan; if no tool is offered, write only the plan object starting with {", err, researchPlanResponseHead(decision.Final.Text))
+		}
 		return models.ModelDecision{}, fmt.Errorf("%w; your response began with %q, so return only the plan object starting with {", err, researchPlanResponseHead(decision.Final.Text))
 	}
 	// Research questions are content, not a contract: the planner prompt asks

@@ -43,6 +43,7 @@ func TestNanoToolCapabilitiesSchedulesOnlySideEffectFreeToolsInParallel(t *testi
 		"search_text":              agentcatalog.ToolParallel,
 		"record_claim":             agentcatalog.ToolParallel,
 		"request_user_input":       agentcatalog.ToolOrderedSync,
+		"submit_research_plan":     agentcatalog.ToolOrderedSync,
 		"save_url_as_source":       agentcatalog.ToolOrderedSync,
 		"rewrite_todo_list":        agentcatalog.ToolOrderedSync,
 		"run_python":               agentcatalog.ToolOrderedSync,
@@ -217,6 +218,7 @@ func productionToolCapabilities() map[string]agentcatalog.ToolCapability {
 		"run_python":               {Scheduling: agentcatalog.ToolOrderedSync},
 		"record_claim":             {Scheduling: agentcatalog.ToolParallel},
 		"request_user_input":       {Scheduling: agentcatalog.ToolOrderedSync},
+		"submit_research_plan":     {Scheduling: agentcatalog.ToolOrderedSync},
 	}
 }
 
