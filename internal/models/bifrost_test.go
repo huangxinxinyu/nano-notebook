@@ -124,6 +124,38 @@ func TestBifrostClientPinsDeepSeekToOneOpenRouterHost(t *testing.T) {
 	}
 }
 
+func TestBifrostClientTurnsDeepSeekReasoningOffUnlessThePolicyEnablesThinking(t *testing.T) {
+	for _, tc := range []struct {
+		model    string
+		thinking bool
+		want     string
+	}{
+		{"openrouter/deepseek/deepseek-v4-pro", false, `"none"`},
+		{"openrouter/deepseek/deepseek-v4-flash", false, `"none"`},
+		{"openrouter/deepseek/deepseek-v4-flash", true, ""},
+		{"openrouter/qwen/qwen-plus", false, ""},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var request map[string]json.RawMessage
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(request["reasoning_effort"]); got != tc.want {
+				t.Fatalf("%s thinking=%t: reasoning_effort=%s want %s", tc.model, tc.thinking, got, tc.want)
+			}
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"Done."},"finish_reason":"stop"}]}`))
+		}))
+		_, err := NewBifrostClient(server.URL, server.Client(), 2048).Decide(context.Background(), ModelRequest{
+			Model: tc.model, Messages: []ModelMessage{{Role: RoleUser, Content: "Decide."}},
+			InvocationPolicy: ModelInvocationPolicy{EnableThinking: tc.thinking},
+		})
+		server.Close()
+		if err != nil {
+			t.Fatalf("%s: %v", tc.model, err)
+		}
+	}
+}
+
 func TestBifrostClientEnforcesPerRequestInvocationTimeout(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		time.Sleep(100 * time.Millisecond)

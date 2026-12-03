@@ -289,9 +289,15 @@ func (c *BifrostClient) request(ctx context.Context, request ModelRequest) (outc
 	if maxCompletionTokens <= 0 {
 		maxCompletionTokens = c.maxCompletionTokens
 	}
-	// No thinking switch is sent. Bifrost drops unknown fields such as
-	// DashScope's enable_thinking unless passthrough is on, and rewrites its own
-	// reasoning field to reasoning_effort, which cannot turn reasoning off.
+	// DeepSeek V4 on OpenRouter reasons unless told not to: with no switch,
+	// reasoning was 62% of Pro and 51% of Flash output tokens. Bifrost passes
+	// reasoning_effort through, and "none" turns reasoning off. The nested
+	// reasoning {"enabled": false} and DeepSeek's thinking {"type": "disabled"}
+	// do not; Bifrost rewrites or drops them. Other models get no switch.
+	var reasoningEffort string
+	if _, ok := openRouterProviderPins[request.Model]; ok && !request.InvocationPolicy.EnableThinking {
+		reasoningEffort = "none"
+	}
 	body, err := json.Marshal(struct {
 		Model               string                     `json:"model"`
 		Messages            []providerMessage          `json:"messages"`
@@ -301,6 +307,7 @@ func (c *BifrostClient) request(ctx context.Context, request ModelRequest) (outc
 		Tools               []providerTool             `json:"tools,omitempty"`
 		ToolChoice          any                        `json:"tool_choice,omitempty"`
 		Provider            *openRouterProviderRouting `json:"provider,omitempty"`
+		ReasoningEffort     string                     `json:"reasoning_effort,omitempty"`
 	}{
 		Model:               request.Model,
 		Messages:            messages,
@@ -310,6 +317,7 @@ func (c *BifrostClient) request(ctx context.Context, request ModelRequest) (outc
 		Tools:               tools,
 		ToolChoice:          toolChoice,
 		Provider:            openRouterProviderPins[request.Model],
+		ReasoningEffort:     reasoningEffort,
 	})
 	if err != nil {
 		return ModelOutcome{}, &ModelError{Kind: ErrorInvalidResponse, Err: err}
