@@ -116,9 +116,13 @@ func (r *ResearchPlanningRuntime) BuildDecisionRequest(ctx context.Context, exec
 		system += "\n\n" + hint
 	}
 	submission := isResearchPlanSubmissionExecution(execution)
-	if submission {
+	markdown := isResearchPlanMarkdownExecution(execution)
+	switch {
+	case markdown:
+		system += "\n\n" + researchPlanMarkdownContract
+	case submission:
 		system += "\n\n" + researchPlanSubmissionContract
-	} else {
+	default:
 		system += "\n\n" + researchPlanOutputContract
 	}
 	turns, err := r.planningLaneTurns(ctx, execution, prefix, requestText)
@@ -131,7 +135,9 @@ func (r *ResearchPlanningRuntime) BuildDecisionRequest(ctx context.Context, exec
 	}
 	request := buildProjectedRequest(execution, system, lane, definitions)
 	request.InvocationPolicy = execution.ModelInvocation
-	if submission && !offersAction(definitions, submitResearchPlanActionName) {
+	if markdown && !offersAction(definitions, proposeResearchPlanActionName) {
+		request.Messages = append(request.Messages, models.ModelMessage{Role: models.RoleSystem, Content: researchPlanMarkdownToolsClosedContract})
+	} else if submission && !markdown && !offersAction(definitions, submitResearchPlanActionName) {
 		// Once the Action budget is spent no tool is offered, the submit
 		// tool included. The note goes last so the system prefix stays
 		// cached.
@@ -246,6 +252,14 @@ const researchPlanSubmissionContract = "Output contract: hand the finished plan 
 // spent that its answer must now be the plan text itself.
 const researchPlanToolsClosedContract = "No tools are offered for this decision because the planning budget is spent, so submit_research_plan is unavailable. Do not ask the Member anything more: record open choices as assumptions in scope. Your message is now the plan JSON object itself, starting with { and ending with }, with the fields submit_research_plan takes. Write no heading, Markdown, or code fence around it."
 
+// researchPlanMarkdownContract replaces it from planner v22, where the plan
+// is one Markdown string passed to propose_research_plan.
+const researchPlanMarkdownContract = "Output contract: hand the finished plan over by calling propose_research_plan alone, with the whole plan as one Markdown string. That call ends planning. Never write the plan, a heading, or a summary of it in your message text."
+
+// researchPlanMarkdownToolsClosedContract tells a v22 planner whose Action
+// budget is spent that its message is now the Markdown plan itself.
+const researchPlanMarkdownToolsClosedContract = "No tools are offered for this decision because the planning budget is spent, so propose_research_plan is unavailable. Do not ask the Member anything more: record open choices as assumptions in scope. Your message is now the whole plan as Markdown, with the same headings propose_research_plan takes, and nothing else."
+
 func researchPlanningContext(now time.Time, timeZone string) string {
 	location, err := time.LoadLocation(timeZone)
 	if err != nil {
@@ -256,6 +270,9 @@ func researchPlanningContext(now time.Time, timeZone string) string {
 }
 
 func (*ResearchPlanningRuntime) PrepareDecisionResponse(_ context.Context, execution Execution, _ CheckpointPrefix, decision models.ModelDecision) (models.ModelDecision, error) {
+	if isResearchPlanMarkdownExecution(execution) {
+		return prepareMarkdownPlanDecision(decision)
+	}
 	submission := isResearchPlanSubmissionExecution(execution)
 	if submission {
 		// A submit_research_plan call is the plan Final: nothing is

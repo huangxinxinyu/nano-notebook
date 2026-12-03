@@ -67,7 +67,8 @@ type requestUserInputOutput struct {
 }
 
 type requestUserInputAction struct {
-	pool *pgxpool.Pool
+	pool     *pgxpool.Pool
+	markdown bool
 }
 
 func NewRequestUserInputAction(pool *pgxpool.Pool) Action {
@@ -80,7 +81,14 @@ func (a *requestUserInputAction) Available(Execution) (bool, string) {
 	return a != nil && a.pool != nil, "planning_questions_unavailable"
 }
 
-func (*requestUserInputAction) Definition() models.ActionDefinition {
+func (a *requestUserInputAction) Definition() models.ActionDefinition {
+	if a != nil && a.markdown {
+		return models.ActionDefinition{
+			Name:        askMemberActionName,
+			Description: "Ask the Member 1-3 multiple-choice questions and wait for their answers. Use only for decisions that materially change the plan and cannot be found by searching. Write the questions as one Markdown string: each question is a ## heading with a short header, the question on the next line, then 2-4 options as - bullets, written '- label — description'. Mark the recommended option with [x]. The Member may instead write their own answer.",
+			InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["questions"],"properties":{"questions":{"type":"string","minLength":1,"description":"## header\nquestion\n- [x] recommended label — description\n- other label — description"}}}`),
+		}
+	}
 	return models.ActionDefinition{
 		Name:        requestUserInputActionName,
 		Description: "Ask the Member 1-3 multiple-choice questions and wait for their answers. Each question offers 2-4 mutually exclusive options and marks one recommended option by index; the Member may instead write their own answer. Use only for decisions that materially change the plan and cannot be found by searching.",
@@ -88,9 +96,31 @@ func (*requestUserInputAction) Definition() models.ActionDefinition {
 	}
 }
 
-func (*requestUserInputAction) ValidateInput(raw json.RawMessage) error {
-	_, err := decodeRequestUserInput(raw)
+func (a *requestUserInputAction) ValidateInput(raw json.RawMessage) error {
+	_, err := a.decode(raw)
 	return err
+}
+
+func (a *requestUserInputAction) decode(raw json.RawMessage) (requestUserInputInput, error) {
+	if a == nil || !a.markdown {
+		return decodeRequestUserInput(raw)
+	}
+	var markdown struct {
+		Questions string `json:"questions"`
+	}
+	if err := json.Unmarshal(raw, &markdown); err != nil {
+		return requestUserInputInput{}, fmt.Errorf("invalid ask_member input: questions must be one Markdown string: %v", err)
+	}
+	questions, err := planningQuestionsFromMarkdown(markdown.Questions)
+	if err != nil {
+		return requestUserInputInput{}, fmt.Errorf("invalid ask_member input: %v", err)
+	}
+	// The parsed questions pass the same checks as request_user_input.
+	encoded, err := json.Marshal(requestUserInputInput{Questions: questions})
+	if err != nil {
+		return requestUserInputInput{}, err
+	}
+	return decodeRequestUserInput(encoded)
 }
 
 // decodeRequestUserInput names the exact problem in its error, because the
@@ -148,7 +178,7 @@ func decodeRequestUserInput(raw json.RawMessage) (requestUserInputInput, error) 
 }
 
 func (a *requestUserInputAction) Execute(ctx context.Context, request ActionRequest) (ActionResult, error) {
-	input, err := decodeRequestUserInput(request.Input)
+	input, err := a.decode(request.Input)
 	if err != nil {
 		return ActionResult{}, err
 	}

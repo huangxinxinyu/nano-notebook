@@ -582,9 +582,12 @@ func main() {
 	recordClaimTool := agent.NewRecordClaimAction(db.Pool(), &toolResultReader)
 	requestUserInputTool := agent.NewRequestUserInputAction(db.Pool())
 	submitResearchPlanTool := agent.NewSubmitResearchPlanAction()
+	askMemberTool := agent.NewAskMemberAction(db.Pool())
+	proposeResearchPlanTool := agent.NewProposeResearchPlanAction()
 	registryTools := []agent.Action{
 		calculateTool, currentTimeTool, discoverSourcesTool, rewriteTodoListTool, inspectSourceTool, searchEvidenceTool, searchTextTool, readSourceTool, updateTodoStatusTool,
 		webSearchTool, readSkillTool, readToolResultTool, readURLTool, readDocumentPagesTool, saveURLAsSourceTool, runPythonTool, recordClaimTool, requestUserInputTool, submitResearchPlanTool,
+		askMemberTool, proposeResearchPlanTool,
 	}
 	registryTools = append(registryTools, workspaceTools...)
 	runtimeSubagentTools := agent.NewRuntimeSubagentToolRegistrations(db.Pool(), traceSink)
@@ -622,6 +625,8 @@ func main() {
 		agent.MCPToolRegistration{Action: recordClaimTool, Scheduling: agentcatalog.ToolParallel, CrashReplaySafe: true},
 		agent.MCPToolRegistration{Action: requestUserInputTool, Scheduling: agentcatalog.ToolOrderedSync, CrashReplaySafe: true},
 		agent.MCPToolRegistration{Action: submitResearchPlanTool, Scheduling: agentcatalog.ToolOrderedSync, CrashReplaySafe: true},
+		agent.MCPToolRegistration{Action: askMemberTool, Scheduling: agentcatalog.ToolOrderedSync, CrashReplaySafe: true},
+		agent.MCPToolRegistration{Action: proposeResearchPlanTool, Scheduling: agentcatalog.ToolOrderedSync, CrashReplaySafe: true},
 	}
 	for _, workspaceTool := range workspaceTools {
 		scheduling := agentcatalog.ToolParallel
