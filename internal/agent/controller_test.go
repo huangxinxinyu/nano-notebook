@@ -1696,3 +1696,32 @@ func TestControllerKeepsOnlyWrapUpToolsOnceTheTokenBudgetIsSpent(t *testing.T) {
 		t.Fatalf("executed=%v", order)
 	}
 }
+
+type reservedFinalFallbackRuntimeStub struct {
+	*invalidResponseRecoveryRuntimeStub
+}
+
+func (*reservedFinalFallbackRuntimeStub) ReservedFinalFallback(context.Context, Execution, CheckpointPrefix) (models.FinalDraft, bool, error) {
+	return models.FinalDraft{Text: "ended by the runtime"}, true, nil
+}
+
+func TestControllerEndsWithTheRuntimeFinalAfterOneRetryOnAReservedDecision(t *testing.T) {
+	registry, err := NewActionRegistry(&recordingAction{name: "record", order: &[]string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := &reservedFinalFallbackRuntimeStub{&invalidResponseRecoveryRuntimeStub{
+		controllerRuntimeStub: &controllerRuntimeStub{execution: defaultControllerExecution()},
+		limit:                 5,
+	}}
+	runtime.execution.ActionDecisionLimit = 0
+	proposal := models.ModelDecision{Proposal: &models.ActionProposalBatch{Actions: []models.ActionProposal{{Name: "record", Input: json.RawMessage(`{"value":"x"}`)}}}}
+	model := &decisionModelStub{decisions: []models.ModelDecision{proposal, proposal, proposal}}
+
+	if err := NewController(runtime, model, registry).Execute(context.Background(), runtime.execution.Attempt); err != nil {
+		t.Fatal(err)
+	}
+	if len(model.requests) != 2 || len(runtime.failed) != 0 || len(runtime.published) != 1 || runtime.published[0].Text != "ended by the runtime" {
+		t.Fatalf("model calls=%d failed=%v published=%v", len(model.requests), runtime.failed, runtime.published)
+	}
+}

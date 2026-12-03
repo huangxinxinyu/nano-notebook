@@ -71,11 +71,15 @@ var (
 	_ TokenBudgetWrapUpRuntime            = (*ResearchRuntime)(nil)
 	_ ContextPreparationRuntime           = (*ResearchRuntime)(nil)
 	_ ContextPreparationTraceRuntime      = (*PostgresRuntime)(nil)
+	_ ReservedFinalFallbackRuntime        = (*ResearchRuntime)(nil)
 )
 
 func (*ResearchRuntime) PrepareDecisionResponse(_ context.Context, execution Execution, prefix CheckpointPrefix, decision models.ModelDecision) (models.ModelDecision, error) {
 	if execution.ParentRunID != "" {
-		if decision.Final != nil && isResearchReaderTask(execution.SubagentTask) && !hasRecordedClaim(prefix) {
+		// With no tools left a reader cannot record a card, so asking for
+		// one only loops until the retries run out.
+		toolsClosed := execution.ToolsClosed && isSubagentForcedFinalExecution(execution)
+		if decision.Final != nil && isResearchReaderTask(execution.SubagentTask) && !hasRecordedClaim(prefix) && !toolsClosed {
 			return models.ModelDecision{}, errors.New("reader subagent recorded no claim cards: listing cards in Final records nothing; call record_claim with a verbatim quote for each relevant fact before returning Final")
 		}
 		return decision, nil
@@ -104,6 +108,50 @@ func hasRecordedClaim(prefix CheckpointPrefix) bool {
 		}
 	}
 	return false
+}
+
+// From executor v52 a subagent whose budget is spent is ended rather than
+// sent back: it may return any Final, and when it cannot give a valid one
+// the runtime writes it.
+const subagentForcedFinalVersion = 52
+
+func isSubagentForcedFinalExecution(execution Execution) bool {
+	reference, err := agentcatalog.ParseReference(execution.AgentConfigID)
+	return err == nil && execution.ParentRunID != "" && reference.Identity == "research.executor" && reference.Version >= subagentForcedFinalVersion
+}
+
+// ReservedFinalFallback ends a subagent that cannot give a valid Final once
+// its tools are closed. Its cards are already stored for the root; the Final
+// tells the root which they are and that the task is unfinished.
+func (*ResearchRuntime) ReservedFinalFallback(_ context.Context, execution Execution, prefix CheckpointPrefix) (models.FinalDraft, bool, error) {
+	if !isSubagentForcedFinalExecution(execution) {
+		return models.FinalDraft{}, false, nil
+	}
+	return models.FinalDraft{Text: subagentBudgetFinal(recordedClaimIDs(prefix))}, true, nil
+}
+
+func subagentBudgetFinal(cards []string) string {
+	text := "This subagent ran out of budget before it returned its own summary, so its assigned task is unfinished. "
+	if len(cards) == 0 {
+		return text + "It recorded no claim cards."
+	}
+	return text + fmt.Sprintf("It recorded %d claim cards: %s. Read them for what it found.", len(cards), strings.Join(cards, ", "))
+}
+
+func recordedClaimIDs(prefix CheckpointPrefix) []string {
+	ids := make([]string, 0)
+	for _, proposal := range prefix.Proposals {
+		for _, action := range proposal.Actions {
+			if action.Name != recordClaimActionName || action.Result == nil || action.Result.Status != ActionSucceeded {
+				continue
+			}
+			var output recordClaimOutput
+			if json.Unmarshal(action.Result.Output, &output) == nil && output.ID != "" {
+				ids = append(ids, output.ID)
+			}
+		}
+	}
+	return ids
 }
 
 func isSourceFirstResearchExecution(execution Execution) bool {
