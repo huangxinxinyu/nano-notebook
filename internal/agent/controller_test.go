@@ -692,7 +692,7 @@ func TestControllerRecoversOverCapacityBatchWithoutDisablingActions(t *testing.T
 	}
 }
 
-func TestControllerFailsWhenReservedFinalDecisionProposesAction(t *testing.T) {
+func TestControllerFailsWhenReservedFinalDecisionKeepsProposingAction(t *testing.T) {
 	executionOrder := make([]string, 0)
 	registry, err := NewActionRegistry(&recordingAction{name: "record", order: &executionOrder})
 	if err != nil {
@@ -713,11 +713,43 @@ func TestControllerFailsWhenReservedFinalDecisionProposesAction(t *testing.T) {
 	if len(model.requests) != 1 || len(model.requests[0].ActionDefinitions) != 0 {
 		t.Fatalf("reserved request = %+v", model.requests)
 	}
-	if len(runtime.failed) != 1 || runtime.failed[0] != ErrorAgentBudgetExhausted {
+	if len(runtime.failed) != 1 || runtime.failed[0] != string(models.ErrorInvalidResponse) {
 		t.Fatalf("failure codes = %v", runtime.failed)
 	}
 	if len(runtime.checkpoints) != 0 || len(runtime.published) != 0 || len(executionOrder) != 0 {
 		t.Fatalf("forbidden side effects checkpoints=%v published=%v Actions=%v", runtime.checkpoints, runtime.published, executionOrder)
+	}
+}
+
+// DeepSeek writes a tool call as text when the request offers no tools; the
+// decoded call is sent back for a Final instead of failing the Run.
+func TestControllerRecoversActionProposedOnReservedFinalDecision(t *testing.T) {
+	executionOrder := make([]string, 0)
+	registry, err := NewActionRegistry(&recordingAction{name: "record", order: &executionOrder})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := &invalidResponseRecoveryRuntimeStub{
+		controllerRuntimeStub: &controllerRuntimeStub{execution: defaultControllerExecution()},
+		limit:                 1,
+	}
+	runtime.execution.ActionDecisionLimit = 0
+	model := &decisionModelStub{decisions: []models.ModelDecision{
+		{Proposal: &models.ActionProposalBatch{Actions: []models.ActionProposal{
+			{Name: "record", Input: json.RawMessage(`{"value":"forbidden"}`)},
+		}}},
+		{Final: &models.FinalDraft{Text: "answered from what was gathered"}},
+	}}
+
+	if err := NewController(runtime, model, registry).Execute(context.Background(), runtime.execution.Attempt); err != nil {
+		t.Fatal(err)
+	}
+	recovery := model.requests[len(model.requests)-1].Messages
+	if len(model.requests) != 2 || !strings.Contains(recovery[len(recovery)-1].Content, "offers no tools") {
+		t.Fatalf("requests=%d recovery=%+v", len(model.requests), recovery)
+	}
+	if len(executionOrder) != 0 || len(runtime.failed) != 0 || len(runtime.published) != 1 || runtime.published[0].Text != "answered from what was gathered" {
+		t.Fatalf("Actions=%v failed=%v published=%v", executionOrder, runtime.failed, runtime.published)
 	}
 }
 

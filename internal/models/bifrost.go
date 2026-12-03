@@ -414,8 +414,26 @@ func (c *BifrostClient) request(ctx context.Context, request ModelRequest) (outc
 		// tool_calls are present they are authoritative: the accompanying
 		// text is discarded rather than treated as a competing Final draft,
 		// matching how most tool-calling model APIs are consumed elsewhere.
+		leakedToolCalls := false
 		if len(choice.Message.ToolCalls) == 0 && choice.Message.Content != nil && strings.TrimSpace(*choice.Message.Content) != "" {
-			decision.Final = &FinalDraft{Text: *choice.Message.Content}
+			actions, leaked, leakErr := leakedDSMLToolCalls(*choice.Message.Content)
+			switch {
+			case leakErr != nil:
+				return ModelOutcome{Metadata: usage}, &ModelError{Kind: ErrorInvalidResponse, Err: leakErr}
+			case leaked:
+				// Tool calls written as text are still tool calls. The
+				// caller checks them against the tools this decision
+				// offered, as it does for tool_calls.
+				for _, action := range actions {
+					if requiredName := strings.TrimSpace(request.RequiredActionName); requiredName != "" && action.Name != requiredName {
+						return ModelOutcome{Metadata: usage}, &ModelError{Kind: ErrorInvalidResponse, Err: errors.New("Bifrost proposal violated required Action")}
+					}
+				}
+				decision.Proposal = &ActionProposalBatch{Actions: actions}
+				leakedToolCalls = true
+			default:
+				decision.Final = &FinalDraft{Text: *choice.Message.Content}
+			}
 		}
 		if len(choice.Message.ToolCalls) > 0 {
 			actions := make([]ActionProposal, 0, len(choice.Message.ToolCalls))
@@ -460,7 +478,7 @@ func (c *BifrostClient) request(ctx context.Context, request ModelRequest) (outc
 			return ModelOutcome{Metadata: usage}, &ModelError{Kind: ErrorInvalidResponse, Err: err}
 		}
 		requiredActionStopped := strings.TrimSpace(request.RequiredActionName) != "" && choice.FinishReason == "stop"
-		if decision.Proposal != nil && choice.FinishReason != "tool_calls" && !requiredActionStopped {
+		if decision.Proposal != nil && choice.FinishReason != "tool_calls" && !requiredActionStopped && !leakedToolCalls {
 			return ModelOutcome{Metadata: usage}, &ModelError{Kind: ErrorInvalidResponse, Err: errors.New("Bifrost Action proposal has inconsistent finish reason")}
 		}
 		if decision.Final != nil && (strings.TrimSpace(choice.FinishReason) == "" || choice.FinishReason == "tool_calls") {

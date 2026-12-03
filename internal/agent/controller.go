@@ -466,8 +466,13 @@ func (c *Controller) validateDecisionForRequest(session *MCPAttemptSession, pref
 	if err := decision.Validate(); err != nil {
 		return err
 	}
-	if decision.Proposal == nil || !actionCapable {
+	if decision.Proposal == nil {
 		return nil
+	}
+	if !actionCapable {
+		// Only tool calls a model wrote as text reach here: a request with no
+		// tools gets no tool_calls back. Sending it back keeps the Run alive.
+		return errors.New("this decision offers no tools because the tool budget is spent; you wrote a tool call as text. Give your final answer now from what you already have, as plain text")
 	}
 	batch := *decision.Proposal
 	if len(batch.Actions) > execution.ActionBatchLimit {
