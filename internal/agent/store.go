@@ -216,6 +216,16 @@ func (s *Store) ExpireIfOverdueWithMetrics(ctx context.Context, userID, runID st
 		if err := FailResearchPayloadInTx(ctx, tx, item.runID, "research_deadline_exceeded"); err != nil {
 			return 0, err
 		}
+		// A planner or Research root that runs out its deadline fails its
+		// Research Session too; otherwise the session stays in planning or
+		// running and everything waiting on it waits until its own timeout.
+		if _, err := s.db.Exec(ctx, `
+			update research_sessions set status='failed',error_code='run_deadline_exceeded',updated_at=now()
+			where (planning_run_id=$1 and status in ('planning','awaiting_input'))
+			   or (execution_run_id=$1 and status in ('queued','running','publishing'))
+		`, item.runID); err != nil {
+			return 0, err
+		}
 		terminalAttemptNo := item.attemptNo
 		if item.jobStatus == "waiting" {
 			terminalAttemptNo = 0
