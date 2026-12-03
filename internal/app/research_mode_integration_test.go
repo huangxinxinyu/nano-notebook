@@ -143,6 +143,50 @@ func TestResearchPlannerTerminalFailureDoesNotLeaveSessionOrLeaseRunning(t *test
 	}
 }
 
+func TestResearchPlannerDeadlineFailsItsSession(t *testing.T) {
+	api := newTestAPI(t)
+	catalog, err := agentcatalog.LoadEmbedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	api.server = app.NewServer(app.Config{
+		CookieSecure: false, AgentCatalog: catalog, AgentRelease: agentcatalog.MustParseReference("nano.default@5"),
+	}, api.db)
+	api.handler = api.server.Handler()
+	sessionCookie, csrfCookie := api.registerWithCSRF(t, "research-planner-deadline@example.com")
+	_, chatID := createNotebookAndChatForEvidenceSet(t, api, sessionCookie, csrfCookie)
+	response := api.postJSONWithCookieAndCSRF(t, "/api/v1/chats/"+chatID+"/messages", map[string]any{
+		"id": "0190cdd2-5f2d-7ad8-b3f5-1b588788c709", "content": "Research Agent Harness architectures.", "mode": "research",
+	}, sessionCookie, csrfCookie, csrfCookie.Value, "")
+	var admitted struct {
+		ResearchSessionID string `json:"research_session_id"`
+		RunID             string `json:"run_id"`
+	}
+	decodeBody(t, response, &admitted)
+	queue := jobs.NewQueue(api.db.Pool())
+	claimed, ok, err := queue.ClaimNext(context.Background())
+	if err != nil || !ok || claimed.RunID != admitted.RunID {
+		t.Fatalf("claim=%+v ok=%v err=%v", claimed, ok, err)
+	}
+	if _, err := api.db.Pool().Exec(context.Background(), `update agent_trees set absolute_deadline=now()-interval '1 second' where id=(select tree_id from agent_runs where id=$1)`, admitted.RunID); err != nil {
+		t.Fatal(err)
+	}
+	if expired := expireRunInTransaction(t, api, admitted.RunID); expired != 1 {
+		t.Fatalf("expired=%d", expired)
+	}
+	var sessionStatus, sessionError, runStatus string
+	if err := api.db.Pool().QueryRow(context.Background(), `
+		select session.status,session.error_code,run.status
+		from research_sessions session join agent_runs run on run.id=session.planning_run_id
+		where session.id=$1
+	`, admitted.ResearchSessionID).Scan(&sessionStatus, &sessionError, &runStatus); err != nil {
+		t.Fatal(err)
+	}
+	if sessionStatus != "failed" || sessionError != "run_deadline_exceeded" || runStatus != "failed" {
+		t.Fatalf("session=%s/%s run=%s", sessionStatus, sessionError, runStatus)
+	}
+}
+
 func TestResearchPlannerPublishesImmutablePlanWithoutChatAnswer(t *testing.T) {
 	api := newTestAPI(t)
 	catalog, err := agentcatalog.LoadEmbedded()
