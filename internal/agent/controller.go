@@ -69,6 +69,14 @@ type DecisionResponsePreparationRuntime interface {
 	PrepareDecisionResponse(context.Context, Execution, CheckpointPrefix, models.ModelDecision) (models.ModelDecision, error)
 }
 
+// ReservedFinalFallbackRuntime ends a Run whose model cannot give a valid
+// Final on a decision that offers no tools: after one retry the Controller
+// takes the runtime's own Final instead of calling the model again. ok is
+// false when the runtime has no Final to give for this Execution.
+type ReservedFinalFallbackRuntime interface {
+	ReservedFinalFallback(context.Context, Execution, CheckpointPrefix) (models.FinalDraft, bool, error)
+}
+
 type DecisionRequestFinalizerRuntime interface {
 	FinalizeDecisionRequest(context.Context, Execution, CheckpointPrefix, models.ModelRequest) (models.ModelRequest, error)
 }
@@ -377,7 +385,9 @@ func (c *Controller) Execute(ctx context.Context, attempt Attempt) error {
 			}
 			if err == nil {
 				if runtime, ok := c.runtime.(DecisionResponsePreparationRuntime); ok {
-					prepared, prepareErr := runtime.PrepareDecisionResponse(ctx, execution, prefix, outcome.ModelDecision)
+					decisionExecution := execution
+					decisionExecution.ToolsClosed = !actionCapable
+					prepared, prepareErr := runtime.PrepareDecisionResponse(ctx, decisionExecution, prefix, outcome.ModelDecision)
 					if prepareErr != nil {
 						err = &models.ModelError{Kind: models.ErrorInvalidResponse, Err: prepareErr}
 					} else {
@@ -397,6 +407,18 @@ func (c *Controller) Execute(ctx context.Context, attempt Attempt) error {
 				}
 				slog.WarnContext(ctx, "Agent model response invalid", "run_id", attempt.RunID, "attempt", attempt.AttemptNo,
 					"recovery_attempt", invalidResponseRecoveryAttempt, "detail", invalidResponseRecoveryDetail, "error", err)
+				if fallbackRuntime, ok := c.runtime.(ReservedFinalFallbackRuntime); ok && !actionCapable && invalidResponseRecoveryAttempt >= 1 {
+					final, fallback, fallbackErr := fallbackRuntime.ReservedFinalFallback(ctx, execution, prefix)
+					if fallbackErr != nil {
+						return c.handleRuntimeError(ctx, attempt, fallbackErr)
+					}
+					if fallback {
+						slog.WarnContext(ctx, "Agent Run ended with the runtime's Final after an invalid reserved Final", "run_id", attempt.RunID, "attempt", attempt.AttemptNo)
+						outcome.ModelDecision = models.ModelDecision{Final: &final}
+						err = nil
+						break
+					}
+				}
 				if invalidResponseRecoveryAttempt < c.invalidResponseRetryLimit() {
 					invalidResponseRecoveryAttempt++
 					continue

@@ -32,6 +32,11 @@ type Execution struct {
 	SubagentTask           string
 	ExistingChildCount     int
 
+	// ToolsClosed is set by the Controller on the Execution it passes to
+	// PrepareDecisionResponse when the decision offers no tools, so a
+	// runtime does not ask for an Action the model can no longer make.
+	ToolsClosed bool
+
 	// ReplayOnly marks an Execution reconstructed by LoadForReplay (offline
 	// decision-replay tooling, internal/agenteval) rather than by the live
 	// Controller's Load. Code paths that would otherwise re-verify a live
