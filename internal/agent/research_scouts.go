@@ -22,6 +22,13 @@ const (
 	// researchScoutMax leaves at least one of the four concurrent slots to
 	// readers, so long documents the root finds early are read right away.
 	researchScoutMax = 3
+	// From executor v51 a scout gets at most researchScoutDecisionLimit
+	// search decisions. Across eight v49 sessions, scout rounds after the
+	// third spent 43% of scout queries and found 15% of the sources the run
+	// later read: the root reads about 30 sources, and the first rounds
+	// already find far more candidates than that.
+	researchScoutDecisionLimitVersion = 51
+	researchScoutDecisionLimit        = 3
 )
 
 // RunStarter lets a runtime start work owned by a fresh Attempt before its
@@ -85,6 +92,18 @@ func (r *ResearchRuntime) StartRun(ctx context.Context, attempt Attempt, executi
 	return nil
 }
 
+// capResearchScoutDecisions limits a scout's search decisions; the
+// controller then offers it no tools, so it returns Final.
+func capResearchScoutDecisions(execution Execution) Execution {
+	reference, err := agentcatalog.ParseReference(execution.AgentConfigID)
+	if err != nil || reference.Identity != "research.executor" || reference.Version < researchScoutDecisionLimitVersion ||
+		execution.ParentRunID == "" || !strings.HasPrefix(execution.SubagentTask, researchScoutTaskPrefix) {
+		return execution
+	}
+	execution.ActionDecisionLimit = min(execution.ActionDecisionLimit, researchScoutDecisionLimit)
+	return execution
+}
+
 type researchScoutQuestion struct {
 	Number int
 	Text   string
@@ -125,6 +144,9 @@ func researchScoutSpawnInput(questions []researchScoutQuestion, definitionVersio
 		"Return Final with, for each question, 5 to 10 candidate sources, most valuable first: URL, title, kind (paper, documentation, benchmark, evaluation, critique, or other), and one line on why it matters for the question. Flag independent evaluations and critiques, and say which questions found little."
 	if definitionVersion >= researchRecommendedLeadsVersion {
 		message += " Propose up to three web_search calls together in each decision and do not use the TODO tools; your Final's candidates become the parent's recommended reading list, so rank them carefully."
+	}
+	if definitionVersion >= researchScoutDecisionLimitVersion {
+		message += fmt.Sprintf(" You have %d search decisions before your Final: cover every question in the first, then use the rest on questions that found little.", researchScoutDecisionLimit)
 	}
 	taskName := "Scout: " + strings.Join(labels, ", ")
 	if runes := []rune(taskName); len(runes) > 80 {
