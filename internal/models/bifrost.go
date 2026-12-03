@@ -142,13 +142,16 @@ type openRouterProviderRouting struct {
 // host until StreamLake stopped serving Pro on 2026-12-03 and every Pro call
 // came back 404 "No allowed providers are available". Baidu, SiliconFlow and
 // DeepInfra were probed that day: each returns tool calls and no reasoning
-// tokens with reasoning_effort "none". Flash still has StreamLake as its only
-// host, and an outage there fails Flash calls.
+// tokens with reasoning_effort "none". Flash keeps StreamLake first and falls
+// back to Baidu and DeepInfra, probed the same way, so a host leaving Flash
+// does not stop Research either.
 var openRouterProviderPins = map[string]*openRouterProviderRouting{
 	"openrouter/deepseek/deepseek-v4-pro": {
 		Order: []string{"baidu", "siliconflow", "deepinfra"}, Only: []string{"baidu", "siliconflow", "deepinfra"}, AllowFallbacks: true,
 	},
-	"openrouter/deepseek/deepseek-v4-flash": {Only: []string{"streamlake"}, AllowFallbacks: false},
+	"openrouter/deepseek/deepseek-v4-flash": {
+		Order: []string{"streamlake", "baidu", "deepinfra"}, Only: []string{"streamlake", "baidu", "deepinfra"}, AllowFallbacks: true,
+	},
 }
 
 type BifrostClient struct {

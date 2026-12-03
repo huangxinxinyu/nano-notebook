@@ -93,7 +93,7 @@ func TestBifrostClientAppliesPerRequestInvocationPolicy(t *testing.T) {
 
 func TestBifrostClientPinsDeepSeekToFP8OpenRouterHosts(t *testing.T) {
 	for model, wantPin := range map[string]string{
-		"openrouter/deepseek/deepseek-v4-flash": `{"only":["streamlake"],"allow_fallbacks":false}`,
+		"openrouter/deepseek/deepseek-v4-flash": `{"order":["streamlake","baidu","deepinfra"],"only":["streamlake","baidu","deepinfra"],"allow_fallbacks":true}`,
 		"openrouter/deepseek/deepseek-v4-pro":   `{"order":["baidu","siliconflow","deepinfra"],"only":["baidu","siliconflow","deepinfra"],"allow_fallbacks":true}`,
 		"openrouter/qwen/qwen-plus":             "",
 	} {
