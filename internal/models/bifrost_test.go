@@ -124,6 +124,38 @@ func TestBifrostClientPinsDeepSeekToOneOpenRouterHost(t *testing.T) {
 	}
 }
 
+func TestBifrostClientTurnsDeepSeekReasoningOffUnlessThePolicyEnablesThinking(t *testing.T) {
+	for _, tc := range []struct {
+		model    string
+		thinking bool
+		want     string
+	}{
+		{"openrouter/deepseek/deepseek-v4-pro", false, `"none"`},
+		{"openrouter/deepseek/deepseek-v4-flash", false, `"none"`},
+		{"openrouter/deepseek/deepseek-v4-flash", true, ""},
+		{"openrouter/qwen/qwen-plus", false, ""},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var request map[string]json.RawMessage
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(request["reasoning_effort"]); got != tc.want {
+				t.Fatalf("%s thinking=%t: reasoning_effort=%s want %s", tc.model, tc.thinking, got, tc.want)
+			}
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"Done."},"finish_reason":"stop"}]}`))
+		}))
+		_, err := NewBifrostClient(server.URL, server.Client(), 2048).Decide(context.Background(), ModelRequest{
+			Model: tc.model, Messages: []ModelMessage{{Role: RoleUser, Content: "Decide."}},
+			InvocationPolicy: ModelInvocationPolicy{EnableThinking: tc.thinking},
+		})
+		server.Close()
+		if err != nil {
+			t.Fatalf("%s: %v", tc.model, err)
+		}
+	}
+}
+
 func TestBifrostClientEnforcesPerRequestInvocationTimeout(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		time.Sleep(100 * time.Millisecond)
@@ -523,5 +555,62 @@ func TestBifrostClientExplainsMalformedToolArgumentsForTheRetry(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("err=%v missing %q", err, want)
 		}
+	}
+}
+
+// The two shapes below are DeepSeek V4 responses logged by Bifrost on
+// 2026-12-02: a Flash reader and the Pro planner, each with the tool call
+// written into content and finish_reason "stop".
+func TestBifrostClientDecodesToolCallsWrittenAsDSMLText(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		want    []ActionProposal
+	}{
+		{
+			name:    "single bars, string parameters",
+			content: "\n\n<｜DSML｜tool_calls>\n<｜DSML｜invoke name=\"read_url\">\n<｜DSML｜parameter name=\"url\" string=\"true\">https://example.com/a?x=1&y=2</｜DSML｜parameter>\n</｜DSML｜invoke>\n<｜DSML｜invoke name=\"inspect_source\">\n<｜DSML｜parameter name=\"source_id\" string=\"true\">src_70a2f394</｜DSML｜parameter>\n</｜DSML｜invoke>\n</｜DSML｜tool_calls>",
+			want: []ActionProposal{
+				{Name: "read_url", Input: json.RawMessage(`{"url":"https://example.com/a?x=1&y=2"}`)},
+				{Name: "inspect_source", Input: json.RawMessage(`{"source_id":"src_70a2f394"}`)},
+			},
+		},
+		{
+			name:    "double bars, JSON parameter",
+			content: "<｜｜DSML｜｜tool_calls>\n<｜｜DSML｜｜invoke name=\"request_user_input\">\n<｜｜DSML｜｜parameter name=\"questions\" string=\"false\">[{\"id\": \"depth\", \"question\": \"交付物的形式？\", \"options\": [{\"label\": \"报告\"}, {\"label\": \"矩阵表\"}], \"recommended\": 0}]</｜｜DSML｜｜parameter>\n</｜｜DSML｜｜invoke>\n</｜｜DSML｜｜tool_calls>",
+			want: []ActionProposal{
+				{Name: "request_user_input", Input: json.RawMessage(`{"questions":[{"id":"depth","question":"交付物的形式？","options":[{"label":"报告"},{"label":"矩阵表"}],"recommended":0}]}`)},
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			content, _ := json.Marshal(test.content)
+			decision, err := decideAgainstStatus(t, http.StatusOK, nil, `{"choices":[{"message":{"role":"assistant","content":`+string(content)+`},"finish_reason":"stop"}]}`)
+			if err != nil || decision.Final != nil || decision.Proposal == nil || len(decision.Proposal.Actions) != len(test.want) {
+				t.Fatalf("decision=%+v err=%v", decision, err)
+			}
+			for index, want := range test.want {
+				got := decision.Proposal.Actions[index]
+				if got.Name != want.Name || string(got.Input) != string(want.Input) {
+					t.Fatalf("action %d = %s %s, want %s %s", index, got.Name, got.Input, want.Name, want.Input)
+				}
+			}
+		})
+	}
+}
+
+func TestBifrostClientKeepsDSMLInsideProseAsFinalAndRejectsUnreadableDSML(t *testing.T) {
+	prose := "The model wrote <｜DSML｜tool_calls> inside an answer."
+	content, _ := json.Marshal(prose)
+	decision, err := decideAgainstStatus(t, http.StatusOK, nil, `{"choices":[{"message":{"role":"assistant","content":`+string(content)+`},"finish_reason":"stop"}]}`)
+	if err != nil || decision.Final == nil || decision.Final.Text != prose {
+		t.Fatalf("decision=%+v err=%v", decision, err)
+	}
+	broken, _ := json.Marshal("<｜DSML｜tool_calls>\n<｜DSML｜invoke name=\"web_search\">\n<｜DSML｜parameter name=\"queries\" string=\"false\">[\"a\" \"b\"]</｜DSML｜parameter>\n</｜DSML｜invoke>\n</｜DSML｜tool_calls>")
+	_, err = decideAgainstStatus(t, http.StatusOK, nil, `{"choices":[{"message":{"role":"assistant","content":`+string(broken)+`},"finish_reason":"stop"}]}`)
+	requireModelErrorKind(t, err, ErrorInvalidResponse)
+	if !strings.Contains(err.Error(), "parameter queries of web_search") {
+		t.Fatalf("err=%v", err)
 	}
 }

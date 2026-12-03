@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/huangxinxinyu/nano-notebook/internal/agentcatalog"
@@ -70,11 +71,15 @@ var (
 	_ TokenBudgetWrapUpRuntime            = (*ResearchRuntime)(nil)
 	_ ContextPreparationRuntime           = (*ResearchRuntime)(nil)
 	_ ContextPreparationTraceRuntime      = (*PostgresRuntime)(nil)
+	_ ReservedFinalFallbackRuntime        = (*ResearchRuntime)(nil)
 )
 
 func (*ResearchRuntime) PrepareDecisionResponse(_ context.Context, execution Execution, prefix CheckpointPrefix, decision models.ModelDecision) (models.ModelDecision, error) {
 	if execution.ParentRunID != "" {
-		if decision.Final != nil && isResearchReaderTask(execution.SubagentTask) && !hasRecordedClaim(prefix) {
+		// With no tools left a reader cannot record a card, so asking for
+		// one only loops until the retries run out.
+		toolsClosed := execution.ToolsClosed && isSubagentForcedFinalExecution(execution)
+		if decision.Final != nil && isResearchReaderTask(execution.SubagentTask) && !hasRecordedClaim(prefix) && !toolsClosed {
 			return models.ModelDecision{}, errors.New("reader subagent recorded no claim cards: listing cards in Final records nothing; call record_claim with a verbatim quote for each relevant fact before returning Final")
 		}
 		return decision, nil
@@ -103,6 +108,50 @@ func hasRecordedClaim(prefix CheckpointPrefix) bool {
 		}
 	}
 	return false
+}
+
+// From executor v52 a subagent whose budget is spent is ended rather than
+// sent back: it may return any Final, and when it cannot give a valid one
+// the runtime writes it.
+const subagentForcedFinalVersion = 52
+
+func isSubagentForcedFinalExecution(execution Execution) bool {
+	reference, err := agentcatalog.ParseReference(execution.AgentConfigID)
+	return err == nil && execution.ParentRunID != "" && reference.Identity == "research.executor" && reference.Version >= subagentForcedFinalVersion
+}
+
+// ReservedFinalFallback ends a subagent that cannot give a valid Final once
+// its tools are closed. Its cards are already stored for the root; the Final
+// tells the root which they are and that the task is unfinished.
+func (*ResearchRuntime) ReservedFinalFallback(_ context.Context, execution Execution, prefix CheckpointPrefix) (models.FinalDraft, bool, error) {
+	if !isSubagentForcedFinalExecution(execution) {
+		return models.FinalDraft{}, false, nil
+	}
+	return models.FinalDraft{Text: subagentBudgetFinal(recordedClaimIDs(prefix))}, true, nil
+}
+
+func subagentBudgetFinal(cards []string) string {
+	text := "This subagent ran out of budget before it returned its own summary, so its assigned task is unfinished. "
+	if len(cards) == 0 {
+		return text + "It recorded no claim cards."
+	}
+	return text + fmt.Sprintf("It recorded %d claim cards: %s. Read them for what it found.", len(cards), strings.Join(cards, ", "))
+}
+
+func recordedClaimIDs(prefix CheckpointPrefix) []string {
+	ids := make([]string, 0)
+	for _, proposal := range prefix.Proposals {
+		for _, action := range proposal.Actions {
+			if action.Name != recordClaimActionName || action.Result == nil || action.Result.Status != ActionSucceeded {
+				continue
+			}
+			var output recordClaimOutput
+			if json.Unmarshal(action.Result.Output, &output) == nil && output.ID != "" {
+				ids = append(ids, output.ID)
+			}
+		}
+	}
+	return ids
 }
 
 func isSourceFirstResearchExecution(execution Execution) bool {
@@ -846,7 +895,7 @@ func (r *ResearchRuntime) PublishFinal(ctx context.Context, attempt Attempt, dra
 		return err
 	}
 	messageID := "msg_" + uuid.NewString()
-	if _, err := tx.Exec(ctx, `insert into chat_messages(id,chat_id,role,content) values($1,$2,'assistant',$3)`, messageID, chatID, reportText); err != nil {
+	if _, err := tx.Exec(ctx, `insert into chat_messages(id,chat_id,role,content) values($1,$2,'assistant',$3)`, messageID, chatID, researchReportChatMessage(reportText)); err != nil {
 		return err
 	}
 	if tag, err := tx.Exec(ctx, `update agent_runs set status='completed',output_message_id=$2,finished_at=now(),updated_at=now() where id=$1 and status='running' and output_message_id is null`, attempt.RunID, messageID); err != nil || tag.RowsAffected() != 1 {
@@ -1694,4 +1743,23 @@ func rewriteResearchReportLinks(report string, eligible map[string]bool) (string
 		return link[1:end]
 	})
 	return rewritten, removed
+}
+
+// chatMessageMaxRunes is the chat_messages.content check constraint. A
+// Research report may be far longer (a Final Draft checkpoint allows 512 KiB),
+// and it is stored whole in research_report_versions and the Run result.
+const chatMessageMaxRunes = 65536
+
+const researchReportChatTruncationNote = "\n\n…[The report continues; the full text is in the Research report. / 报告未完，全文见 Research 报告。]"
+
+// researchReportChatMessage is the chat message that announces a published
+// report: the report itself when it fits, otherwise its beginning and a note
+// pointing at the full report. A report over the chat limit once failed a
+// completed DeepResearch Bench Run at publication.
+func researchReportChatMessage(report string) string {
+	if utf8.RuneCountInString(report) <= chatMessageMaxRunes {
+		return report
+	}
+	keep := chatMessageMaxRunes - utf8.RuneCountInString(researchReportChatTruncationNote)
+	return string([]rune(report)[:keep]) + researchReportChatTruncationNote
 }

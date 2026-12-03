@@ -39,11 +39,12 @@ func TestResearchScoutTaskSearchesOpenlyWithoutReading(t *testing.T) {
 	}
 }
 
-func TestResearchScoutDecisionsAreCappedFromExecutorV51(t *testing.T) {
+func TestResearchScoutDecisionsAreCappedOnExecutorV51Only(t *testing.T) {
 	scoutTask := researchScoutSpawnInput([]researchScoutQuestion{{Number: 1, Text: "q"}}, 51).Message
 	if !strings.Contains(scoutTask, "You have 3 search decisions") ||
-		strings.Contains(researchScoutSpawnInput([]researchScoutQuestion{{Number: 1, Text: "q"}}, 50).Message, "search decisions") {
-		t.Fatal("scout decision budget is not stated from executor v51 only")
+		strings.Contains(researchScoutSpawnInput([]researchScoutQuestion{{Number: 1, Text: "q"}}, 50).Message, "search decisions") ||
+		strings.Contains(researchScoutSpawnInput([]researchScoutQuestion{{Number: 1, Text: "q"}}, 52).Message, "search decisions") {
+		t.Fatal("scout decision budget is not stated on executor v51 only")
 	}
 	execution := func(config, parent, task string) Execution {
 		return Execution{AgentConfigID: config, ParentRunID: parent, SubagentTask: task, ActionDecisionLimit: 199}
@@ -55,6 +56,7 @@ func TestResearchScoutDecisionsAreCappedFromExecutorV51(t *testing.T) {
 	}{
 		{"v51 scout", execution("research.executor@51", "run_root", scoutTask), researchScoutDecisionLimit},
 		{"v50 scout", execution("research.executor@50", "run_root", scoutTask), 199},
+		{"v52 scout", execution("research.executor@52", "run_root", scoutTask), 199},
 		{"v51 root", execution("research.executor@51", "", ""), 199},
 		{"v51 reader", execution("research.executor@51", "run_root", "Read https://example.com"), 199},
 	} {

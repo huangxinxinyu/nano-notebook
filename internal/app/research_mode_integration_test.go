@@ -143,6 +143,50 @@ func TestResearchPlannerTerminalFailureDoesNotLeaveSessionOrLeaseRunning(t *test
 	}
 }
 
+func TestResearchPlannerDeadlineFailsItsSession(t *testing.T) {
+	api := newTestAPI(t)
+	catalog, err := agentcatalog.LoadEmbedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	api.server = app.NewServer(app.Config{
+		CookieSecure: false, AgentCatalog: catalog, AgentRelease: agentcatalog.MustParseReference("nano.default@5"),
+	}, api.db)
+	api.handler = api.server.Handler()
+	sessionCookie, csrfCookie := api.registerWithCSRF(t, "research-planner-deadline@example.com")
+	_, chatID := createNotebookAndChatForEvidenceSet(t, api, sessionCookie, csrfCookie)
+	response := api.postJSONWithCookieAndCSRF(t, "/api/v1/chats/"+chatID+"/messages", map[string]any{
+		"id": "0190cdd2-5f2d-7ad8-b3f5-1b588788c709", "content": "Research Agent Harness architectures.", "mode": "research",
+	}, sessionCookie, csrfCookie, csrfCookie.Value, "")
+	var admitted struct {
+		ResearchSessionID string `json:"research_session_id"`
+		RunID             string `json:"run_id"`
+	}
+	decodeBody(t, response, &admitted)
+	queue := jobs.NewQueue(api.db.Pool())
+	claimed, ok, err := queue.ClaimNext(context.Background())
+	if err != nil || !ok || claimed.RunID != admitted.RunID {
+		t.Fatalf("claim=%+v ok=%v err=%v", claimed, ok, err)
+	}
+	if _, err := api.db.Pool().Exec(context.Background(), `update agent_trees set absolute_deadline=now()-interval '1 second' where id=(select tree_id from agent_runs where id=$1)`, admitted.RunID); err != nil {
+		t.Fatal(err)
+	}
+	if expired := expireRunInTransaction(t, api, admitted.RunID); expired != 1 {
+		t.Fatalf("expired=%d", expired)
+	}
+	var sessionStatus, sessionError, runStatus string
+	if err := api.db.Pool().QueryRow(context.Background(), `
+		select session.status,session.error_code,run.status
+		from research_sessions session join agent_runs run on run.id=session.planning_run_id
+		where session.id=$1
+	`, admitted.ResearchSessionID).Scan(&sessionStatus, &sessionError, &runStatus); err != nil {
+		t.Fatal(err)
+	}
+	if sessionStatus != "failed" || sessionError != "run_deadline_exceeded" || runStatus != "failed" {
+		t.Fatalf("session=%s/%s run=%s", sessionStatus, sessionError, runStatus)
+	}
+}
+
 func TestResearchPlannerPublishesImmutablePlanWithoutChatAnswer(t *testing.T) {
 	api := newTestAPI(t)
 	catalog, err := agentcatalog.LoadEmbedded()
@@ -500,4 +544,115 @@ func (api *testAPI) patchJSONWithCookieAndCSRF(t *testing.T, path string, payloa
 	response := httptest.NewRecorder()
 	api.handler.ServeHTTP(response, request)
 	return response
+}
+
+func TestResearchPlannerV21PublishesTheSubmittedPlanWithoutAnotherModelCall(t *testing.T) {
+	plan := map[string]any{
+		"title": "Agent Harness architecture research", "objective": "Choose an architecture", "scope": "Open-source harnesses. Prior: none stated",
+		"research_questions":   []string{"Q1: What are the control loops? — Decides: which loop to adopt — Settled by: source code"},
+		"investigation_tracks": []string{"Source code"}, "source_strategy": []string{"Primary repositories"}, "analysis_method": []string{"Shared dimensions"},
+		"deliverable_outline": []string{"Recommendation"}, "completion_criteria": []string{"Material claims are read-backed"},
+	}
+	arguments, _ := json.Marshal(plan)
+	toolCall := map[string]any{"role": "assistant", "content": nil, "tool_calls": []any{map[string]any{
+		"id": "call_submit", "type": "function", "function": map[string]any{"name": "submit_research_plan", "arguments": string(arguments)},
+	}}}
+	leaked := map[string]any{"role": "assistant", "content": "<｜DSML｜tool_calls>\n<｜DSML｜invoke name=\"submit_research_plan\">\n" +
+		"<｜DSML｜parameter name=\"title\" string=\"true\">Agent Harness architecture research</｜DSML｜parameter>\n" +
+		"<｜DSML｜parameter name=\"objective\" string=\"true\">Choose an architecture</｜DSML｜parameter>\n" +
+		"<｜DSML｜parameter name=\"scope\" string=\"true\">Open-source harnesses. Prior: none stated</｜DSML｜parameter>\n" +
+		"<｜DSML｜parameter name=\"research_questions\" string=\"false\">[\"Q1: What are the control loops?\"]</｜DSML｜parameter>\n" +
+		"<｜DSML｜parameter name=\"investigation_tracks\" string=\"false\">[\"Source code\"]</｜DSML｜parameter>\n" +
+		"<｜DSML｜parameter name=\"source_strategy\" string=\"false\">[\"Primary repositories\"]</｜DSML｜parameter>\n" +
+		"<｜DSML｜parameter name=\"analysis_method\" string=\"false\">[\"Shared dimensions\"]</｜DSML｜parameter>\n" +
+		"<｜DSML｜parameter name=\"deliverable_outline\" string=\"false\">[\"Recommendation\"]</｜DSML｜parameter>\n" +
+		"<｜DSML｜parameter name=\"completion_criteria\" string=\"false\">[\"Material claims are read-backed\"]</｜DSML｜parameter>\n" +
+		"</｜DSML｜invoke>\n</｜DSML｜tool_calls>"}
+	for name, test := range map[string]struct {
+		message      map[string]any
+		finishReason string
+		messageID    string
+	}{
+		"tool call":         {message: toolCall, finishReason: "tool_calls", messageID: "0190cdd2-5f2d-7ad8-b3f5-1b588788c711"},
+		"tool call as text": {message: leaked, finishReason: "stop", messageID: "0190cdd2-5f2d-7ad8-b3f5-1b588788c712"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := newTestAPI(t)
+			catalog, err := agentcatalog.LoadEmbedded()
+			if err != nil {
+				t.Fatal(err)
+			}
+			api.server = app.NewServer(app.Config{CookieSecure: false, AgentCatalog: catalog, AgentRelease: agentcatalog.MustParseReference("nano.default@64")}, api.db)
+			api.handler = api.server.Handler()
+			sessionCookie, csrfCookie := api.registerWithCSRF(t, "research-planner-v21@example.com")
+			_, chatID := createNotebookAndChatForEvidenceSet(t, api, sessionCookie, csrfCookie)
+			response := api.postJSONWithCookieAndCSRF(t, "/api/v1/chats/"+chatID+"/messages", map[string]any{
+				"id": test.messageID, "content": "Compare Agent Harness architectures for a platform team.", "mode": "research",
+			}, sessionCookie, csrfCookie, csrfCookie.Value, "")
+			if response.Code != http.StatusAccepted {
+				t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+			}
+			var admitted struct {
+				ResearchSessionID string `json:"research_session_id"`
+			}
+			decodeBody(t, response, &admitted)
+			claimed, ok, err := jobs.NewQueue(api.db.Pool()).ClaimNext(context.Background())
+			if err != nil || !ok {
+				t.Fatalf("claim=%+v ok=%v err=%v", claimed, ok, err)
+			}
+			calls := 0
+			var received struct {
+				Messages []models.ModelMessage `json:"messages"`
+				Tools    []struct {
+					Function struct {
+						Name string `json:"name"`
+					} `json:"function"`
+				} `json:"tools"`
+			}
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
+					t.Fatal(err)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"choices": []any{map[string]any{"message": test.message, "finish_reason": test.finishReason}},
+					"usage":   map[string]any{"prompt_tokens": 100, "completion_tokens": 100, "total_tokens": 200},
+				})
+			}))
+			defer upstream.Close()
+			skills := skillcatalog.MustLoadEmbedded()
+			runtime, err := agent.NewResearchPlanningRuntime(api.db.Pool(), promptcatalog.MustLoadEmbedded(), skills)
+			if err != nil {
+				t.Fatal(err)
+			}
+			registry, err := agent.NewActionRegistry(agent.NewReadSkillAction(catalog, skills), agent.NewSubmitResearchPlanAction())
+			if err != nil {
+				t.Fatal(err)
+			}
+			model := models.NewBifrostClient(upstream.URL, upstream.Client(), 16384)
+			if err := agent.NewController(runtime, model, registry).Execute(context.Background(), attemptFromClaim(claimed)); err != nil {
+				t.Fatal(err)
+			}
+			offered := map[string]bool{}
+			for _, tool := range received.Tools {
+				offered[tool.Function.Name] = true
+			}
+			if calls != 1 || !offered["submit_research_plan"] || !strings.Contains(received.Messages[0].Content, "calling submit_research_plan alone") {
+				t.Fatalf("calls=%d tools=%v", calls, offered)
+			}
+			var status, storedPlan string
+			if err := api.db.Pool().QueryRow(context.Background(), `
+				select session.status,plan.plan_json::text
+				from research_sessions session
+				join research_plan_versions plan on plan.session_id=session.id and plan.version=1
+				where session.id=$1
+			`, admitted.ResearchSessionID).Scan(&status, &storedPlan); err != nil {
+				t.Fatal(err)
+			}
+			if status != "awaiting_confirmation" || !strings.Contains(storedPlan, "Agent Harness") || !strings.Contains(storedPlan, `"clarifying_questions": []`) {
+				t.Fatalf("session=%s plan=%s", status, storedPlan)
+			}
+		})
+	}
 }

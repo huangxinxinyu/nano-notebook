@@ -69,6 +69,14 @@ type DecisionResponsePreparationRuntime interface {
 	PrepareDecisionResponse(context.Context, Execution, CheckpointPrefix, models.ModelDecision) (models.ModelDecision, error)
 }
 
+// ReservedFinalFallbackRuntime ends a Run whose model cannot give a valid
+// Final on a decision that offers no tools: after one retry the Controller
+// takes the runtime's own Final instead of calling the model again. ok is
+// false when the runtime has no Final to give for this Execution.
+type ReservedFinalFallbackRuntime interface {
+	ReservedFinalFallback(context.Context, Execution, CheckpointPrefix) (models.FinalDraft, bool, error)
+}
+
 type DecisionRequestFinalizerRuntime interface {
 	FinalizeDecisionRequest(context.Context, Execution, CheckpointPrefix, models.ModelRequest) (models.ModelRequest, error)
 }
@@ -377,7 +385,9 @@ func (c *Controller) Execute(ctx context.Context, attempt Attempt) error {
 			}
 			if err == nil {
 				if runtime, ok := c.runtime.(DecisionResponsePreparationRuntime); ok {
-					prepared, prepareErr := runtime.PrepareDecisionResponse(ctx, execution, prefix, outcome.ModelDecision)
+					decisionExecution := execution
+					decisionExecution.ToolsClosed = !actionCapable
+					prepared, prepareErr := runtime.PrepareDecisionResponse(ctx, decisionExecution, prefix, outcome.ModelDecision)
 					if prepareErr != nil {
 						err = &models.ModelError{Kind: models.ErrorInvalidResponse, Err: prepareErr}
 					} else {
@@ -397,6 +407,18 @@ func (c *Controller) Execute(ctx context.Context, attempt Attempt) error {
 				}
 				slog.WarnContext(ctx, "Agent model response invalid", "run_id", attempt.RunID, "attempt", attempt.AttemptNo,
 					"recovery_attempt", invalidResponseRecoveryAttempt, "detail", invalidResponseRecoveryDetail, "error", err)
+				if fallbackRuntime, ok := c.runtime.(ReservedFinalFallbackRuntime); ok && !actionCapable && invalidResponseRecoveryAttempt >= 1 {
+					final, fallback, fallbackErr := fallbackRuntime.ReservedFinalFallback(ctx, execution, prefix)
+					if fallbackErr != nil {
+						return c.handleRuntimeError(ctx, attempt, fallbackErr)
+					}
+					if fallback {
+						slog.WarnContext(ctx, "Agent Run ended with the runtime's Final after an invalid reserved Final", "run_id", attempt.RunID, "attempt", attempt.AttemptNo)
+						outcome.ModelDecision = models.ModelDecision{Final: &final}
+						err = nil
+						break
+					}
+				}
 				if invalidResponseRecoveryAttempt < c.invalidResponseRetryLimit() {
 					invalidResponseRecoveryAttempt++
 					continue
@@ -459,15 +481,62 @@ func (c *Controller) Execute(ctx context.Context, attempt Attempt) error {
 		if _, err := c.runtime.AppendCheckpoint(ctx, attempt, checkpoint); err != nil {
 			return c.handleRuntimeError(ctx, attempt, err)
 		}
+		if err := c.answerUnofferedActions(ctx, attempt, decisionNo, definitions); err != nil {
+			return err
+		}
 	}
+}
+
+// answerUnofferedActions records a tool_unavailable result for each Action
+// in the decision just accepted that names a Tool the decision did not
+// offer. The Action never runs; the result names the Tools that were offered.
+func (c *Controller) answerUnofferedActions(ctx context.Context, attempt Attempt, decisionNo int, definitions []models.ActionDefinition) error {
+	offered := make(map[string]bool, len(definitions))
+	names := make([]string, 0, len(definitions))
+	for _, definition := range definitions {
+		offered[definition.Name] = true
+		names = append(names, definition.Name)
+	}
+	prefix, err := c.runtime.LoadCheckpointPrefix(ctx, attempt)
+	if err != nil {
+		return c.handleRuntimeError(ctx, attempt, err)
+	}
+	for _, proposal := range prefix.Proposals {
+		if proposal.DecisionNo != decisionNo {
+			continue
+		}
+		for _, action := range proposal.Actions {
+			if offered[action.Name] || action.Result != nil {
+				continue
+			}
+			result := ActionResult{Status: ActionDomainError, Error: &ActionError{
+				Kind: "domain", Code: "tool_unavailable",
+				Message:    fmt.Sprintf("%s is not offered in this step, so it was not run.", action.Name),
+				Suggestion: shortenRunes("Use only the tools offered now: "+strings.Join(names, ", ")+".", 512),
+			}}
+			checkpoint, err := NewActionResultCheckpoint(decisionNo, action.Index, action.ActionID, result)
+			if err != nil {
+				return c.fail(ctx, attempt, string(models.ErrorInvalidResponse), err)
+			}
+			if _, err := c.runtime.AppendCheckpoint(ctx, attempt, checkpoint); err != nil {
+				return c.handleRuntimeError(ctx, attempt, err)
+			}
+		}
+	}
+	return nil
 }
 
 func (c *Controller) validateDecisionForRequest(session *MCPAttemptSession, prefix CheckpointPrefix, decision models.ModelDecision, definitions []models.ActionDefinition, actionCapable bool, execution Execution, remainingActions int, businessDecisionAvailable bool) error {
 	if err := decision.Validate(); err != nil {
 		return err
 	}
-	if decision.Proposal == nil || !actionCapable {
+	if decision.Proposal == nil {
 		return nil
+	}
+	if !actionCapable {
+		// Only tool calls a model wrote as text reach here: a request with no
+		// tools gets no tool_calls back. Sending it back keeps the Run alive.
+		return errors.New("this decision offers no tools because the tool budget is spent; you wrote a tool call as text. Give your final answer now from what you already have, as plain text")
 	}
 	batch := *decision.Proposal
 	if len(batch.Actions) > execution.ActionBatchLimit {
@@ -479,13 +548,24 @@ func (c *Controller) validateDecisionForRequest(session *MCPAttemptSession, pref
 		available[definition.Name] = true
 		names = append(names, definition.Name)
 	}
+	offered := make([]models.ActionProposal, 0, len(batch.Actions))
 	for index, action := range batch.Actions {
-		if !available[action.Name] {
+		if available[action.Name] {
+			offered = append(offered, action)
+			continue
+		}
+		// A Tool of this Agent that this decision does not offer is
+		// accepted and answered with a tool_unavailable result, so a model
+		// that keeps reaching for it does not spend the retries that fail
+		// the Run. A name the Agent has no Tool for is still sent back.
+		if _, err := c.resolveActionExecutor(session, action.Name); err != nil {
 			return fmt.Errorf("Action proposal %d names Tool %q unavailable for this decision; available Tools: %s", index, action.Name, strings.Join(names, ", "))
 		}
 	}
-	if err := c.validateProposal(session, batch.Actions); err != nil {
-		return err
+	if len(offered) > 0 {
+		if err := c.validateProposal(session, offered); err != nil {
+			return err
+		}
 	}
 	for _, action := range batch.Actions {
 		if action.Name == "rewrite_todo_list" && completedActionHasCanonicalInput(prefix, action.Name, action.Input) {

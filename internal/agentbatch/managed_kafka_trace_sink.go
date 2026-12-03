@@ -14,7 +14,11 @@ const (
 	DefaultKafkaTraceMaxMessageBytes    = 512 * 1024
 	DefaultKafkaTraceDeliveryTimeout    = 10 * time.Second
 	DefaultKafkaTraceLinger             = 5 * time.Millisecond
-	DefaultKafkaTraceReadinessTimeout   = 10 * time.Second
+	// DefaultKafkaTraceReadinessTimeout matches the broker's own Compose
+	// health-check budget (30 checks, 5 s apart), so a Worker or Control
+	// Plane started next to a booting broker waits for it instead of exiting.
+	DefaultKafkaTraceReadinessTimeout = 150 * time.Second
+	kafkaPingRetryInterval            = time.Second
 )
 
 type ManagedKafkaTraceSinkConfig struct {

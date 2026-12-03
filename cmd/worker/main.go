@@ -439,7 +439,7 @@ func main() {
 		DeliveryTimeout: 10 * time.Second, Linger: 5 * time.Millisecond,
 	})
 	if err == nil {
-		readyCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		readyCtx, cancel := context.WithTimeout(ctx, agentbatch.DefaultKafkaTraceReadinessTimeout)
 		err = purgeKafkaProducer.Ping(readyCtx)
 		cancel()
 	}
@@ -581,9 +581,13 @@ func main() {
 	runPythonTool := agent.NewResearchRunPythonAction(codeRunner, db.Pool(), workspaceObjects)
 	recordClaimTool := agent.NewRecordClaimAction(db.Pool(), &toolResultReader)
 	requestUserInputTool := agent.NewRequestUserInputAction(db.Pool())
+	submitResearchPlanTool := agent.NewSubmitResearchPlanAction()
+	askMemberTool := agent.NewAskMemberAction(db.Pool())
+	proposeResearchPlanTool := agent.NewProposeResearchPlanAction()
 	registryTools := []agent.Action{
 		calculateTool, currentTimeTool, discoverSourcesTool, rewriteTodoListTool, inspectSourceTool, searchEvidenceTool, searchTextTool, readSourceTool, updateTodoStatusTool,
-		webSearchTool, readSkillTool, readToolResultTool, readURLTool, readDocumentPagesTool, saveURLAsSourceTool, runPythonTool, recordClaimTool, requestUserInputTool,
+		webSearchTool, readSkillTool, readToolResultTool, readURLTool, readDocumentPagesTool, saveURLAsSourceTool, runPythonTool, recordClaimTool, requestUserInputTool, submitResearchPlanTool,
+		askMemberTool, proposeResearchPlanTool,
 	}
 	registryTools = append(registryTools, workspaceTools...)
 	runtimeSubagentTools := agent.NewRuntimeSubagentToolRegistrations(db.Pool(), traceSink)
@@ -620,6 +624,9 @@ func main() {
 		agent.MCPToolRegistration{Action: runPythonTool, Scheduling: agentcatalog.ToolOrderedSync, CrashReplaySafe: true},
 		agent.MCPToolRegistration{Action: recordClaimTool, Scheduling: agentcatalog.ToolParallel, CrashReplaySafe: true},
 		agent.MCPToolRegistration{Action: requestUserInputTool, Scheduling: agentcatalog.ToolOrderedSync, CrashReplaySafe: true},
+		agent.MCPToolRegistration{Action: submitResearchPlanTool, Scheduling: agentcatalog.ToolOrderedSync, CrashReplaySafe: true},
+		agent.MCPToolRegistration{Action: askMemberTool, Scheduling: agentcatalog.ToolOrderedSync, CrashReplaySafe: true},
+		agent.MCPToolRegistration{Action: proposeResearchPlanTool, Scheduling: agentcatalog.ToolOrderedSync, CrashReplaySafe: true},
 	}
 	for _, workspaceTool := range workspaceTools {
 		scheduling := agentcatalog.ToolParallel
@@ -718,7 +725,7 @@ func main() {
 	mailDone := make(chan error, 1)
 	go func() { mailDone <- mailSender.Run(ctx, config.MailPollInterval) }()
 	jobQueue := jobs.NewQueueWithTraceSink(db.Pool(), traceSink).WithMetrics(taskMetrics)
-	workerService := agentworker.NewServiceWithConcurrency(db.Pool(), jobQueue, executionHost, 5*time.Second, 210*time.Second, config.AgentInteractiveConcurrency).WithMetrics(metricsCatalog)
+	workerService := agentworker.NewServiceWithConcurrency(db.Pool(), jobQueue, executionHost, 5*time.Second, config.AgentInteractiveConcurrency).WithMetrics(metricsCatalog)
 	workerDone := make(chan error, 1)
 	go func() {
 		err := workerService.Run(ctx)
@@ -1103,7 +1110,7 @@ func loadWorkerConfig() (workerConfig, error) {
 	}
 	config := workerConfig{
 		DatabaseURL:             env("NANO_DATABASE_URL", "postgres://nano:nano@localhost:55432/nano?sslmode=disable"),
-		AgentConfigurationID:    env("NANO_AGENT_CONFIGURATION_ID", "nano-interactive-v1"),
+		AgentConfigurationID:    env("NANO_AGENT_CONFIGURATION_ID", agent.DefaultConfigurationID),
 		AgentRelease:            agentRelease,
 		LeaderModel:             env("NANO_CHAT_MODEL", agent.DefaultModel),
 		ResearchModel:           env("NANO_RESEARCH_MODEL", env("NANO_CHAT_MODEL", agent.DefaultModel)),

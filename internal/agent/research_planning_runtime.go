@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -116,7 +115,16 @@ func (r *ResearchPlanningRuntime) BuildDecisionRequest(ctx context.Context, exec
 	if hint := memberLanguageHint(requestText); hint != "" {
 		system += "\n\n" + hint
 	}
-	system += "\n\n" + researchPlanOutputContract
+	submission := isResearchPlanSubmissionExecution(execution)
+	markdown := isResearchPlanMarkdownExecution(execution)
+	switch {
+	case markdown:
+		system += "\n\n" + researchPlanMarkdownContract
+	case submission:
+		system += "\n\n" + researchPlanSubmissionContract
+	default:
+		system += "\n\n" + researchPlanOutputContract
+	}
 	turns, err := r.planningLaneTurns(ctx, execution, prefix, requestText)
 	if err != nil {
 		return models.ModelRequest{}, err
@@ -127,7 +135,24 @@ func (r *ResearchPlanningRuntime) BuildDecisionRequest(ctx context.Context, exec
 	}
 	request := buildProjectedRequest(execution, system, lane, definitions)
 	request.InvocationPolicy = execution.ModelInvocation
+	if markdown && !offersAction(definitions, proposeResearchPlanActionName) {
+		request.Messages = append(request.Messages, models.ModelMessage{Role: models.RoleSystem, Content: researchPlanMarkdownToolsClosedContract})
+	} else if submission && !markdown && !offersAction(definitions, submitResearchPlanActionName) {
+		// Once the Action budget is spent no tool is offered, the submit
+		// tool included. The note goes last so the system prefix stays
+		// cached.
+		request.Messages = append(request.Messages, models.ModelMessage{Role: models.RoleSystem, Content: researchPlanToolsClosedContract})
+	}
 	return request, nil
+}
+
+func offersAction(definitions []models.ActionDefinition, name string) bool {
+	for _, definition := range definitions {
+		if definition.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // planningLaneTurns projects the whole planning conversation: the original
@@ -219,6 +244,22 @@ func memberLanguageHint(request string) string {
 // that otherwise write the plan as a Markdown document see it.
 const researchPlanOutputContract = "Output contract: your Final message is the plan JSON object itself, starting with { and ending with }. Write no heading, preface, summary, Markdown, or code fence around it; the Member reads the plan rendered from that object."
 
+// researchPlanSubmissionContract replaces it from planner v21, where the plan
+// is the arguments of submit_research_plan.
+const researchPlanSubmissionContract = "Output contract: hand the finished plan over by calling submit_research_plan alone, with the plan fields as its arguments. That call ends planning. Never write the plan, a heading, or a summary of it in your message text."
+
+// researchPlanToolsClosedContract tells a v21 planner whose Action budget is
+// spent that its answer must now be the plan text itself.
+const researchPlanToolsClosedContract = "No tools are offered for this decision because the planning budget is spent, so submit_research_plan is unavailable. Do not ask the Member anything more: record open choices as assumptions in scope. Your message is now the plan JSON object itself, starting with { and ending with }, with the fields submit_research_plan takes. Write no heading, Markdown, or code fence around it."
+
+// researchPlanMarkdownContract replaces it from planner v22, where the plan
+// is one Markdown string passed to propose_research_plan.
+const researchPlanMarkdownContract = "Output contract: hand the finished plan over by calling propose_research_plan alone, with the whole plan as one Markdown string. That call ends planning. Never write the plan, a heading, or a summary of it in your message text."
+
+// researchPlanMarkdownToolsClosedContract tells a v22 planner whose Action
+// budget is spent that its message is now the Markdown plan itself.
+const researchPlanMarkdownToolsClosedContract = "No tools are offered for this decision because the planning budget is spent, so propose_research_plan is unavailable. Do not ask the Member anything more: record open choices as assumptions in scope. Your message is now the whole plan as Markdown, with the same headings propose_research_plan takes, and nothing else."
+
 func researchPlanningContext(now time.Time, timeZone string) string {
 	location, err := time.LoadLocation(timeZone)
 	if err != nil {
@@ -229,18 +270,47 @@ func researchPlanningContext(now time.Time, timeZone string) string {
 }
 
 func (*ResearchPlanningRuntime) PrepareDecisionResponse(_ context.Context, execution Execution, _ CheckpointPrefix, decision models.ModelDecision) (models.ModelDecision, error) {
+	if isResearchPlanMarkdownExecution(execution) {
+		return prepareMarkdownPlanDecision(decision)
+	}
+	submission := isResearchPlanSubmissionExecution(execution)
+	if submission {
+		// A submit_research_plan call is the plan Final: nothing is
+		// executed and no further model call is made. This also takes a
+		// submit written as text markup after the tools were closed.
+		plan, submitted, err := submittedResearchPlan(decision.Proposal)
+		if err != nil {
+			return models.ModelDecision{}, fmt.Errorf("%w; call submit_research_plan again with every field fixed", err)
+		}
+		if submitted {
+			return models.ModelDecision{Final: &models.FinalDraft{Text: string(plan)}}, nil
+		}
+	}
 	if decision.Final == nil {
 		return decision, nil
 	}
-	plan, err := ValidateResearchPlanJSON(researchPlanCandidate(decision.Final.Text))
+	candidate := researchPlanCandidate(decision.Final.Text)
+	var plan json.RawMessage
+	var err error
+	if submission && json.Valid([]byte(candidate)) {
+		// A v21 plan written as text has the submit fields, so it is
+		// read the same way as the tool arguments.
+		plan, err = researchPlanFromSubmission(json.RawMessage(candidate))
+	} else {
+		plan, err = ValidateResearchPlanJSON(candidate)
+	}
 	if err != nil {
+		if submission {
+			return models.ModelDecision{}, fmt.Errorf("%w; your message began with %q. Hand the plan over by calling submit_research_plan; if no tool is offered, write only the plan object starting with {", err, researchPlanResponseHead(decision.Final.Text))
+		}
 		return models.ModelDecision{}, fmt.Errorf("%w; your response began with %q, so return only the plan object starting with {", err, researchPlanResponseHead(decision.Final.Text))
 	}
-	if isDecisionLinkedPlannerExecution(execution) {
-		if err := validateDecisionLinkedResearchQuestions(plan); err != nil {
-			return models.ModelDecision{}, err
-		}
-	}
+	// Research questions are content, not a contract: the planner prompt asks
+	// for "— Decides: … — Settled by: …" on each question, but a plan that words
+	// them differently, or leaves them out, is accepted rather than sent back
+	// for a rewrite. A rewrite on DeepSeek V4 Pro takes about 100 seconds, and
+	// strict matching once rejected every question for writing "Decides：" with
+	// a full-width colon until the Attempt timed out.
 	prepared := decision
 	final := *decision.Final
 	final.Text = string(plan)
@@ -558,48 +628,4 @@ func researchPlanSyntaxDetail(text string, err error) string {
 		end++
 	}
 	return fmt.Sprintf(": %v at byte %d near %q; escape any double quote inside a string as \\\" or use 「」", syntax, offset, text[start:end])
-}
-
-// Planners from this version write each research question with the decision
-// it informs and the evidence that settles it, so execution can tell an
-// answered question from one that only looks answered.
-const decisionLinkedPlannerVersion = 16
-
-var (
-	researchQuestionDecidesPattern   = regexp.MustCompile(`(?i)\bDecides:\s*\S`)
-	researchQuestionSettledByPattern = regexp.MustCompile(`(?i)\bSettled by:\s*\S`)
-)
-
-func isDecisionLinkedPlannerExecution(execution Execution) bool {
-	reference, err := agentcatalog.ParseReference(execution.AgentConfigID)
-	return err == nil && reference.Identity == "research.planner" && reference.Version >= decisionLinkedPlannerVersion
-}
-
-// validateDecisionLinkedResearchQuestions names every question that lacks a
-// part, because the controller feeds the error back to the planner for a
-// rewrite.
-func validateDecisionLinkedResearchQuestions(plan json.RawMessage) error {
-	var object struct {
-		Questions []string `json:"research_questions"`
-	}
-	if err := json.Unmarshal(plan, &object); err != nil {
-		return err
-	}
-	var missing []string
-	for index, question := range object.Questions {
-		var parts []string
-		if !researchQuestionDecidesPattern.MatchString(question) {
-			parts = append(parts, "Decides:")
-		}
-		if !researchQuestionSettledByPattern.MatchString(question) {
-			parts = append(parts, "Settled by:")
-		}
-		if len(parts) > 0 {
-			missing = append(missing, fmt.Sprintf("Q%d lacks %s", index+1, strings.Join(parts, " and ")))
-		}
-	}
-	if len(missing) == 0 {
-		return nil
-	}
-	return fmt.Errorf("Research Plan research_questions must each read \"Q<n>: <question> — Decides: <what the Member does differently> — Settled by: <the evidence that settles it>\": %s", strings.Join(missing, "; "))
 }

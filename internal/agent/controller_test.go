@@ -114,7 +114,7 @@ func TestControllerPlanMutationRemainsAvailableWithoutDedicatedBudget(t *testing
 	}
 }
 
-func TestControllerRecoversToolCallNotAdvertisedForCurrentDecision(t *testing.T) {
+func TestControllerAnswersToolCallNotOfferedForCurrentDecision(t *testing.T) {
 	executionOrder := make([]string, 0, 1)
 	registry, err := NewActionRegistry(
 		&unavailableRecordingAction{recordingAction: recordingAction{name: "hidden", order: &executionOrder}},
@@ -128,8 +128,11 @@ func TestControllerRecoversToolCallNotAdvertisedForCurrentDecision(t *testing.T)
 		limit:                 1,
 	}
 	model := &decisionModelStub{decisions: []models.ModelDecision{
-		{Proposal: &models.ActionProposalBatch{Actions: []models.ActionProposal{{Name: "hidden", Input: json.RawMessage(`{"value":"must-not-run"}`)}}}},
-		{Proposal: &models.ActionProposalBatch{Actions: []models.ActionProposal{{Name: "calculate", Input: json.RawMessage(`{"operation":"add","operands":["1","2"]}`)}}}},
+		{Proposal: &models.ActionProposalBatch{Actions: []models.ActionProposal{
+			{Name: "hidden", Input: json.RawMessage(`{"value":"must-not-run"}`)},
+			{Name: "calculate", Input: json.RawMessage(`{"operation":"add","operands":["1","2"]}`)},
+		}}},
+		{Proposal: &models.ActionProposalBatch{Actions: []models.ActionProposal{{Name: "not_a_tool", Input: json.RawMessage(`{}`)}}}},
 		{Final: &models.FinalDraft{Text: "recovered"}},
 	}}
 
@@ -137,16 +140,27 @@ func TestControllerRecoversToolCallNotAdvertisedForCurrentDecision(t *testing.T)
 		t.Fatal(err)
 	}
 	if len(executionOrder) != 0 {
-		t.Fatalf("unadvertised Action executed: %v", executionOrder)
+		t.Fatalf("unoffered Action executed: %v", executionOrder)
 	}
-	if len(model.requests) != 3 || definitionNames(model.requests[0].ActionDefinitions) != "calculate" ||
-		definitionNames(model.requests[1].ActionDefinitions) != "calculate" {
-		t.Fatalf("request definitions = %#v", model.requests)
+	prefix, err := LoadCheckpointPrefix(context.Background(), runtime.checkpoints)
+	if err != nil || len(prefix.Proposals) != 1 || len(prefix.Proposals[0].Actions) != 2 {
+		t.Fatalf("prefix=%+v err=%v", prefix, err)
 	}
-	recoveryMessages := model.requests[1].Messages
-	if len(recoveryMessages) == 0 || !strings.Contains(recoveryMessages[len(recoveryMessages)-1].Content, "hidden") ||
-		!strings.Contains(recoveryMessages[len(recoveryMessages)-1].Content, "calculate") {
-		t.Fatalf("recovery mapping detail = %+v", recoveryMessages)
+	hidden, calculate := prefix.Proposals[0].Actions[0], prefix.Proposals[0].Actions[1]
+	if hidden.Result == nil || hidden.Result.Status != ActionDomainError || hidden.Result.Error == nil || hidden.Result.Error.Code != "tool_unavailable" ||
+		!strings.Contains(hidden.Result.Error.Suggestion, "calculate") {
+		t.Fatalf("hidden result=%+v", hidden.Result)
+	}
+	if calculate.Result == nil || calculate.Result.Status != ActionSucceeded {
+		t.Fatalf("calculate result=%+v", calculate.Result)
+	}
+	// A name the Agent has no Tool for is still sent back for a retry.
+	if len(model.requests) != 3 {
+		t.Fatalf("requests=%d", len(model.requests))
+	}
+	recoveryMessages := model.requests[2].Messages
+	if len(recoveryMessages) == 0 || !strings.Contains(recoveryMessages[len(recoveryMessages)-1].Content, "not_a_tool") {
+		t.Fatalf("recovery detail = %+v", recoveryMessages)
 	}
 	if len(runtime.published) != 1 || runtime.published[0].Text != "recovered" || len(runtime.failed) != 0 {
 		t.Fatalf("published=%v failed=%v", runtime.published, runtime.failed)
@@ -692,7 +706,7 @@ func TestControllerRecoversOverCapacityBatchWithoutDisablingActions(t *testing.T
 	}
 }
 
-func TestControllerFailsWhenReservedFinalDecisionProposesAction(t *testing.T) {
+func TestControllerFailsWhenReservedFinalDecisionKeepsProposingAction(t *testing.T) {
 	executionOrder := make([]string, 0)
 	registry, err := NewActionRegistry(&recordingAction{name: "record", order: &executionOrder})
 	if err != nil {
@@ -713,11 +727,43 @@ func TestControllerFailsWhenReservedFinalDecisionProposesAction(t *testing.T) {
 	if len(model.requests) != 1 || len(model.requests[0].ActionDefinitions) != 0 {
 		t.Fatalf("reserved request = %+v", model.requests)
 	}
-	if len(runtime.failed) != 1 || runtime.failed[0] != ErrorAgentBudgetExhausted {
+	if len(runtime.failed) != 1 || runtime.failed[0] != string(models.ErrorInvalidResponse) {
 		t.Fatalf("failure codes = %v", runtime.failed)
 	}
 	if len(runtime.checkpoints) != 0 || len(runtime.published) != 0 || len(executionOrder) != 0 {
 		t.Fatalf("forbidden side effects checkpoints=%v published=%v Actions=%v", runtime.checkpoints, runtime.published, executionOrder)
+	}
+}
+
+// DeepSeek writes a tool call as text when the request offers no tools; the
+// decoded call is sent back for a Final instead of failing the Run.
+func TestControllerRecoversActionProposedOnReservedFinalDecision(t *testing.T) {
+	executionOrder := make([]string, 0)
+	registry, err := NewActionRegistry(&recordingAction{name: "record", order: &executionOrder})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := &invalidResponseRecoveryRuntimeStub{
+		controllerRuntimeStub: &controllerRuntimeStub{execution: defaultControllerExecution()},
+		limit:                 1,
+	}
+	runtime.execution.ActionDecisionLimit = 0
+	model := &decisionModelStub{decisions: []models.ModelDecision{
+		{Proposal: &models.ActionProposalBatch{Actions: []models.ActionProposal{
+			{Name: "record", Input: json.RawMessage(`{"value":"forbidden"}`)},
+		}}},
+		{Final: &models.FinalDraft{Text: "answered from what was gathered"}},
+	}}
+
+	if err := NewController(runtime, model, registry).Execute(context.Background(), runtime.execution.Attempt); err != nil {
+		t.Fatal(err)
+	}
+	recovery := model.requests[len(model.requests)-1].Messages
+	if len(model.requests) != 2 || !strings.Contains(recovery[len(recovery)-1].Content, "offers no tools") {
+		t.Fatalf("requests=%d recovery=%+v", len(model.requests), recovery)
+	}
+	if len(executionOrder) != 0 || len(runtime.failed) != 0 || len(runtime.published) != 1 || runtime.published[0].Text != "answered from what was gathered" {
+		t.Fatalf("Actions=%v failed=%v published=%v", executionOrder, runtime.failed, runtime.published)
 	}
 }
 
@@ -1662,5 +1708,34 @@ func TestControllerKeepsOnlyWrapUpToolsOnceTheTokenBudgetIsSpent(t *testing.T) {
 	}
 	if strings.Join(order, ",") != "gather,write" {
 		t.Fatalf("executed=%v", order)
+	}
+}
+
+type reservedFinalFallbackRuntimeStub struct {
+	*invalidResponseRecoveryRuntimeStub
+}
+
+func (*reservedFinalFallbackRuntimeStub) ReservedFinalFallback(context.Context, Execution, CheckpointPrefix) (models.FinalDraft, bool, error) {
+	return models.FinalDraft{Text: "ended by the runtime"}, true, nil
+}
+
+func TestControllerEndsWithTheRuntimeFinalAfterOneRetryOnAReservedDecision(t *testing.T) {
+	registry, err := NewActionRegistry(&recordingAction{name: "record", order: &[]string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := &reservedFinalFallbackRuntimeStub{&invalidResponseRecoveryRuntimeStub{
+		controllerRuntimeStub: &controllerRuntimeStub{execution: defaultControllerExecution()},
+		limit:                 5,
+	}}
+	runtime.execution.ActionDecisionLimit = 0
+	proposal := models.ModelDecision{Proposal: &models.ActionProposalBatch{Actions: []models.ActionProposal{{Name: "record", Input: json.RawMessage(`{"value":"x"}`)}}}}
+	model := &decisionModelStub{decisions: []models.ModelDecision{proposal, proposal, proposal}}
+
+	if err := NewController(runtime, model, registry).Execute(context.Background(), runtime.execution.Attempt); err != nil {
+		t.Fatal(err)
+	}
+	if len(model.requests) != 2 || len(runtime.failed) != 0 || len(runtime.published) != 1 || runtime.published[0].Text != "ended by the runtime" {
+		t.Fatalf("model calls=%d failed=%v published=%v", len(model.requests), runtime.failed, runtime.published)
 	}
 }

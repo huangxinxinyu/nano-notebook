@@ -289,9 +289,15 @@ func (c *BifrostClient) request(ctx context.Context, request ModelRequest) (outc
 	if maxCompletionTokens <= 0 {
 		maxCompletionTokens = c.maxCompletionTokens
 	}
-	// No thinking switch is sent. Bifrost drops unknown fields such as
-	// DashScope's enable_thinking unless passthrough is on, and rewrites its own
-	// reasoning field to reasoning_effort, which cannot turn reasoning off.
+	// DeepSeek V4 on OpenRouter reasons unless told not to: with no switch,
+	// reasoning was 62% of Pro and 51% of Flash output tokens. Bifrost passes
+	// reasoning_effort through, and "none" turns reasoning off. The nested
+	// reasoning {"enabled": false} and DeepSeek's thinking {"type": "disabled"}
+	// do not; Bifrost rewrites or drops them. Other models get no switch.
+	var reasoningEffort string
+	if _, ok := openRouterProviderPins[request.Model]; ok && !request.InvocationPolicy.EnableThinking {
+		reasoningEffort = "none"
+	}
 	body, err := json.Marshal(struct {
 		Model               string                     `json:"model"`
 		Messages            []providerMessage          `json:"messages"`
@@ -301,6 +307,7 @@ func (c *BifrostClient) request(ctx context.Context, request ModelRequest) (outc
 		Tools               []providerTool             `json:"tools,omitempty"`
 		ToolChoice          any                        `json:"tool_choice,omitempty"`
 		Provider            *openRouterProviderRouting `json:"provider,omitempty"`
+		ReasoningEffort     string                     `json:"reasoning_effort,omitempty"`
 	}{
 		Model:               request.Model,
 		Messages:            messages,
@@ -310,6 +317,7 @@ func (c *BifrostClient) request(ctx context.Context, request ModelRequest) (outc
 		Tools:               tools,
 		ToolChoice:          toolChoice,
 		Provider:            openRouterProviderPins[request.Model],
+		ReasoningEffort:     reasoningEffort,
 	})
 	if err != nil {
 		return ModelOutcome{}, &ModelError{Kind: ErrorInvalidResponse, Err: err}
@@ -406,8 +414,26 @@ func (c *BifrostClient) request(ctx context.Context, request ModelRequest) (outc
 		// tool_calls are present they are authoritative: the accompanying
 		// text is discarded rather than treated as a competing Final draft,
 		// matching how most tool-calling model APIs are consumed elsewhere.
+		leakedToolCalls := false
 		if len(choice.Message.ToolCalls) == 0 && choice.Message.Content != nil && strings.TrimSpace(*choice.Message.Content) != "" {
-			decision.Final = &FinalDraft{Text: *choice.Message.Content}
+			actions, leaked, leakErr := leakedDSMLToolCalls(*choice.Message.Content)
+			switch {
+			case leakErr != nil:
+				return ModelOutcome{Metadata: usage}, &ModelError{Kind: ErrorInvalidResponse, Err: leakErr}
+			case leaked:
+				// Tool calls written as text are still tool calls. The
+				// caller checks them against the tools this decision
+				// offered, as it does for tool_calls.
+				for _, action := range actions {
+					if requiredName := strings.TrimSpace(request.RequiredActionName); requiredName != "" && action.Name != requiredName {
+						return ModelOutcome{Metadata: usage}, &ModelError{Kind: ErrorInvalidResponse, Err: errors.New("Bifrost proposal violated required Action")}
+					}
+				}
+				decision.Proposal = &ActionProposalBatch{Actions: actions}
+				leakedToolCalls = true
+			default:
+				decision.Final = &FinalDraft{Text: *choice.Message.Content}
+			}
 		}
 		if len(choice.Message.ToolCalls) > 0 {
 			actions := make([]ActionProposal, 0, len(choice.Message.ToolCalls))
@@ -452,7 +478,7 @@ func (c *BifrostClient) request(ctx context.Context, request ModelRequest) (outc
 			return ModelOutcome{Metadata: usage}, &ModelError{Kind: ErrorInvalidResponse, Err: err}
 		}
 		requiredActionStopped := strings.TrimSpace(request.RequiredActionName) != "" && choice.FinishReason == "stop"
-		if decision.Proposal != nil && choice.FinishReason != "tool_calls" && !requiredActionStopped {
+		if decision.Proposal != nil && choice.FinishReason != "tool_calls" && !requiredActionStopped && !leakedToolCalls {
 			return ModelOutcome{Metadata: usage}, &ModelError{Kind: ErrorInvalidResponse, Err: errors.New("Bifrost Action proposal has inconsistent finish reason")}
 		}
 		if decision.Final != nil && (strings.TrimSpace(choice.FinishReason) == "" || choice.FinishReason == "tool_calls") {

@@ -12,6 +12,11 @@ import (
 	"github.com/huangxinxinyu/nano-notebook/internal/promptcatalog"
 )
 
+// DefaultConfigurationID names the Agent Configuration Set built from
+// DefaultModel and DefaultRunConfig. Registered sets are immutable, so any
+// change to their content needs a new ID.
+const DefaultConfigurationID = "nano-interactive-v2"
+
 // DefaultModel is the provider model a process falls back to when
 // NANO_CHAT_MODEL is unset.
 const DefaultModel = "openrouter/qwen/qwen-plus"
