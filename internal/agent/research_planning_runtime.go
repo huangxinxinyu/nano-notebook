@@ -222,22 +222,30 @@ func planningTurnContent(turnNo int, message string, planVersion int, planJSON s
 }
 
 // memberLanguageHint names the Member's language when the request is mostly
-// Chinese; English system text and search results otherwise pull the model
-// into asking questions in English.
+// Chinese or English. Without it the planner drifts towards the language of
+// its system text or its search results: English for Chinese requests, and
+// Japanese for an English request about Japan once Japanese statistics pages
+// came back from search.
 func memberLanguageHint(request string) string {
-	han, letters := 0, 0
+	han, latin, letters := 0, 0, 0
 	for _, character := range request {
 		switch {
 		case unicode.Is(unicode.Han, character):
 			han++
+		case character < unicode.MaxASCII && unicode.IsLetter(character):
+			latin++
+			letters++
 		case unicode.IsLetter(character):
 			letters++
 		}
 	}
-	if han == 0 || han*2 < letters/4 {
-		return ""
+	if han > 0 && han*2 >= letters/4 {
+		return "Member language: Chinese. Write every request_user_input question, option, and description, and the whole plan, in Simplified Chinese; keep proper names such as paper or product titles as they are. This sets only the language you write in: it never limits the language, region, or origin of sources, and English-language papers and documentation remain fully in scope."
 	}
-	return "Member language: Chinese. Write every request_user_input question, option, and description, and the whole plan, in Simplified Chinese; keep proper names such as paper or product titles as they are. This sets only the language you write in: it never limits the language, region, or origin of sources, and English-language papers and documentation remain fully in scope."
+	if latin > 0 && (han+letters-latin)*20 <= latin {
+		return "Member language: English. Write every request_user_input question, option, and description, and the whole plan, in English, whatever the language of the subject's country or of the sources you find; keep proper names such as paper or product titles as they are. This sets only the language you write in: it never limits the language, region, or origin of sources."
+	}
+	return ""
 }
 
 // researchPlanOutputContract restates the Final format last, where models
