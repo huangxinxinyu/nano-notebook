@@ -260,13 +260,16 @@ const researchPlanMarkdownContract = "Output contract: hand the finished plan ov
 // budget is spent that its message is now the Markdown plan itself.
 const researchPlanMarkdownToolsClosedContract = "No tools are offered for this decision because the planning budget is spent, so propose_research_plan is unavailable. Do not ask the Member anything more: record open choices as assumptions in scope. Your message is now the whole plan as Markdown, with the same headings propose_research_plan takes, and nothing else."
 
+// researchPlanningContext gives the planner the Member's local date. The time
+// zone only decides which day it is and is not named: "in Asia/Shanghai" read
+// as a hint that the Member is Chinese, and the planner asked an English
+// request's questions in Chinese.
 func researchPlanningContext(now time.Time, timeZone string) string {
 	location, err := time.LoadLocation(timeZone)
 	if err != nil {
 		location = time.UTC
-		timeZone = "UTC"
 	}
-	return fmt.Sprintf("Operational planning context: the current date is %s in %s. This is supplied to prevent stale or fabricated dates; it does not create a date cutoff unless the Member requested one.", now.In(location).Format("2006-01-02"), timeZone)
+	return fmt.Sprintf("Operational planning context: the current date is %s. This is supplied to prevent stale or fabricated dates; it does not create a date cutoff unless the Member requested one.", now.In(location).Format("2006-01-02"))
 }
 
 func (*ResearchPlanningRuntime) PrepareDecisionResponse(_ context.Context, execution Execution, _ CheckpointPrefix, decision models.ModelDecision) (models.ModelDecision, error) {
