@@ -39,6 +39,9 @@ python3 scripts/agent-eval/drb.py export --out .codex-artifacts/drb-v60 --model-
 
 # 5. Score (paid; judges via OpenRouter). Reads OPENROUTER_API_KEY / JINA_API_KEY from
 #    the environment or infra/compose/.env. --race-only skips FACT when there is no Jina key.
+#    Locally the key lives in the Bifrost container: prefix the command with
+#    OPENROUTER_API_KEY=$(docker exec compose-bifrost-1 printenv OPENROUTER_API_KEY), pass
+#    --bench as an absolute path, and set MAX_OUTPUT_TOKENS=32000 on a small credit balance.
 (cd .codex-artifacts/deep_research_bench && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt)
 python3 scripts/agent-eval/drb.py score --model-name nano-v60 --yes
 #    pilot: --limit 2 or --language zh; results/{race,fact}/nano-v60/ inside the scorer checkout
@@ -55,6 +58,22 @@ Protocol (recorded in `baseline.json` with code fingerprint and query hash):
 - `process/drb-<id>.json` stores model calls and input/cached/output tokens per task.
   Use the pilot's numbers to estimate the cost of the full run.
 
+## Frozen configuration
+
+DRB runs use release `nano.drb@3` on main at `b5891dc` or later (start both services with
+`NANO_AGENT_RELEASE=nano.drb@3`). Changes since then that are not gated by a version can
+move scores, so name the commit with each run.
+
+- Planner `research.planner@20` (prompt `agent.deep-research-planner@16`) on DeepSeek V4 Pro.
+- Executor `research.executor@51`: prompt `agent.deep-research-executor@20` (research
+  first, then write once), main agent on V4 Pro, subagents on V4 Flash, each scout capped
+  at 3 search decisions; limits 200 model calls and 360 actions per tree.
+- Client-side, all releases: DeepSeek reasoning off (`reasoning_effort: none`); OpenRouter
+  hosts Baidu, then SiliconFlow, then DeepInfra, all fp8; planner context gives the date
+  without the time zone and names English or Chinese as the Member language.
+- Reference result: task 51, 2026-12-03, RACE 0.541. It took 23 min, made 72 search
+  queries, and used 8.6M input and 104K output tokens.
+
 ## Leaderboard checklist
 
 Before the first full run
@@ -63,7 +82,8 @@ Before the first full run
 - [ ] Confirm the search provider quota covers ~100 runs (Brave free-tier quota has run out before).
 - [ ] Decide whether the planner's clarification step should be skipped in benchmark runs. A
       task that ends in `clarification_required` scores 0.
-- [ ] Freeze the release (agent definitions, model policies) and record it in the run name.
+- [x] Freeze the release (agent definitions, model policies) and record it in the run name:
+      see Frozen configuration.
 
 Self-scored run
 - [ ] Full 100-task run, `check` clean, export, score with the pinned DRB commit.
