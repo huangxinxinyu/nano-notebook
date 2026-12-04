@@ -80,13 +80,22 @@ func TestRequestUserInputDefinitionRegisters(t *testing.T) {
 	}
 }
 
-func TestMemberLanguageHintDetectsChineseRequests(t *testing.T) {
+func TestMemberLanguageHintNamesChineseAndEnglishRequests(t *testing.T) {
 	if hint := memberLanguageHint("帮我调研一下 RAG 里做迭代检索值不值得"); !strings.Contains(hint, "Simplified Chinese") {
 		t.Fatalf("chinese hint=%q", hint)
 	}
-	for _, request := range []string{"Compare iterative retrieval methods for RAG", "Compare Self-RAG, FLARE, and CRAG for production RAG pipelines 中文"} {
-		if hint := memberLanguageHint(request); hint != "" {
+	for _, request := range []string{
+		"Compare iterative retrieval methods for RAG",
+		"Compare Self-RAG, FLARE, and CRAG for production RAG pipelines 中文",
+		"From 2020 to 2050, how many elderly people will there be in Japan?",
+	} {
+		if hint := memberLanguageHint(request); !strings.Contains(hint, "Member language: English") {
 			t.Fatalf("english request %q got hint %q", request, hint)
+		}
+	}
+	for _, request := range []string{"", "2020–2050", "Comparez les méthodes de récupération itérative pour la génération augmentée"} {
+		if hint := memberLanguageHint(request); hint != "" {
+			t.Fatalf("request %q got hint %q", request, hint)
 		}
 	}
 }

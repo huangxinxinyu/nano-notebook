@@ -12,10 +12,16 @@ import (
 
 func TestResearchPlanningContextSuppliesCurrentDateWithoutInventingScope(t *testing.T) {
 	got := researchPlanningContext(time.Date(2026, 8, 22, 23, 30, 0, 0, time.UTC), "Asia/Shanghai")
-	for _, required := range []string{"2026-08-23", "Asia/Shanghai", "does not create a date cutoff"} {
+	for _, required := range []string{"2026-08-23", "does not create a date cutoff"} {
 		if !strings.Contains(got, required) {
 			t.Fatalf("planning context missing %q: %s", required, got)
 		}
+	}
+	if strings.Contains(got, "Asia/Shanghai") || strings.Contains(got, "Shanghai") {
+		t.Fatalf("planning context names the time zone: %s", got)
+	}
+	if got := researchPlanningContext(time.Date(2026, 8, 22, 23, 30, 0, 0, time.UTC), "America/Los_Angeles"); !strings.Contains(got, "2026-08-22") {
+		t.Fatalf("planning context ignores the time zone's date: %s", got)
 	}
 }
 
