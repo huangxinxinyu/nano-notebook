@@ -65,14 +65,24 @@ func (a *HTTPAdapter) Render(ctx context.Context, request Request, input []byte)
 	httpRequest.Header.Set("X-Nano-Max-Output-Bytes", strconv.FormatInt(request.MaxOutputBytes, 10))
 	response, err := a.client.Do(httpRequest)
 	if err != nil {
-		return Result{}, err
+		if ctx.Err() != nil {
+			// The caller gave up (lease lost, shutdown); not the renderer's fault.
+			return Result{}, err
+		}
+		// Connection refused, reset or the client timeout: the document was
+		// never judged, so the render can be retried.
+		return Result{}, fmt.Errorf("%w: %v", ErrRendererUnavailable, err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK || !strings.HasPrefix(response.Header.Get("Content-Type"), "application/zip") {
 		// The renderer answers errors with a short reason ("renderer busy",
 		// "render failed"); keep it, since the status alone conflates them.
 		reason, _ := io.ReadAll(io.LimitReader(response.Body, 256))
-		return Result{}, fmt.Errorf("document renderer returned status %d: %s", response.StatusCode, strings.TrimSpace(string(reason)))
+		err := fmt.Errorf("document renderer returned status %d: %s", response.StatusCode, strings.TrimSpace(string(reason)))
+		if response.StatusCode == http.StatusServiceUnavailable {
+			err = fmt.Errorf("%w: %v", ErrRendererUnavailable, err)
+		}
+		return Result{}, err
 	}
 	archiveLimit := request.MaxOutputBytes + 1<<20
 	encoded, err := io.ReadAll(io.LimitReader(response.Body, archiveLimit+1))

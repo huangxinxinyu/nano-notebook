@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -39,7 +40,8 @@ func TestEngineInvokesPinnedPDFiumWithoutShellAndReturnsOrderedPages(t *testing.
 	pageOne := encodedPage(t, 612, 792)
 	pageTwo := encodedPage(t, 300, 400)
 	runner := &fakeCommandRunner{run: func(_ context.Context, dir, name string, args ...string) error {
-		if name != "/opt/pdfium/pdfium_test" || len(args) != 4 || args[0] != "--png" || args[1] != "--scale=2" || args[2] != "--max-pixels=2000000" || args[3] != filepath.Join(dir, "input.pdf") {
+		if name != "/opt/pdfium/pdfium_test" || len(args) != 5 || args[0] != "--png" || args[1] != "--scale=2" || args[2] != "--max-pixels=2000000" ||
+			args[3] != "--max-pages=2" || args[4] != filepath.Join(dir, "input.pdf") {
 			return fmt.Errorf("unexpected command %q %q", name, args)
 		}
 		if err := os.WriteFile(filepath.Join(dir, "input.pdf.1.png"), pageTwo, 0o600); err != nil {
@@ -64,10 +66,18 @@ func TestEngineInvokesPinnedPDFiumWithoutShellAndReturnsOrderedPages(t *testing.
 	}
 }
 
-func TestEngineRejectsEncryptedOrMalformedPDFBeforeExecutingPDFium(t *testing.T) {
-	payload := rendererPDF("secret")
-	payload = bytes.Replace(payload, []byte("/Root 1 0 R"), []byte("/Root 1 0 R /Encrypt 3 0 R"), 1)
-	runner := &fakeCommandRunner{}
+// exitError stands in for *exec.ExitError: a failed command with an exit
+// code and the reason it printed.
+type exitError struct {
+	code   int
+	reason string
+}
+
+func (e exitError) Error() string { return fmt.Sprintf("exit status %d: %s", e.code, e.reason) }
+func (e exitError) ExitCode() int { return e.code }
+
+func pdfiumEngine(t *testing.T, runner *fakeCommandRunner) *documentrender.Engine {
+	t.Helper()
 	engine, err := documentrender.NewEngine(documentrender.EngineConfig{
 		RenderConfigID: "pdfium-v1", PDFiumBinary: "pdfium_render", LibreOfficeBinary: "soffice", ScratchRoot: t.TempDir(),
 		MaxRuntime: time.Second, MaxConvertedPDFBytes: 8 << 20, Runner: runner,
@@ -75,29 +85,81 @@ func TestEngineRejectsEncryptedOrMalformedPDFBeforeExecutingPDFium(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := engine.Render(context.Background(), renderRequest(payload, documentrender.FormatPDF, "pdfium-v1", 1), payload); err == nil {
-		t.Fatal("accepted encrypted or malformed PDF")
+	return engine
+}
+
+// An owner-password-only PDF (encrypted, empty user password; AES-256 in the
+// Japanese government reports that failed) is no longer refused by a Go
+// parser before PDFium: PDFium opens, counts and renders it.
+func TestEngineRendersEncryptedPDFThatPDFiumOpensWithoutPassword(t *testing.T) {
+	payload := rendererPDF("owner password only")
+	payload = bytes.Replace(payload, []byte("/Root 1 0 R"), []byte("/Root 1 0 R /Encrypt << /Filter /Standard /V 5 /R 6 /Length 256 >>"), 1)
+	page := encodedPage(t, 612, 792)
+	runner := &fakeCommandRunner{run: func(_ context.Context, dir, _ string, _ ...string) error {
+		return os.WriteFile(filepath.Join(dir, "input.pdf.0.png"), page, 0o600)
+	}}
+	result, err := pdfiumEngine(t, runner).Render(context.Background(), renderRequest(payload, documentrender.FormatPDF, "pdfium-v1", 5), payload)
+	if err != nil {
+		t.Fatalf("Render: %v", err)
 	}
-	if len(runner.calls) != 0 {
-		t.Fatalf("executed PDFium before encrypted PDF rejection: %+v", runner.calls)
+	if len(runner.calls) != 1 || len(result.Assets) != 1 || !bytes.Equal(result.Assets[0].Payload, page) {
+		t.Fatalf("calls=%+v result=%+v", runner.calls, result)
 	}
 }
 
-func TestEngineRejectsKnownPageOverflowBeforeExecutingPDFium(t *testing.T) {
+func TestEngineRejectsDocumentsPDFiumJudgesWithItsReason(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		exit   exitError
+		reason string
+	}{
+		"password required": {exit: exitError{code: 3, reason: "PDFium cannot open the document: password required (error 4)"}, reason: "password required"},
+		"malformed":         {exit: exitError{code: 3, reason: "PDFium cannot open the document: not a PDF or corrupted (error 3)"}, reason: "not a PDF or corrupted"},
+		"too many pages":    {exit: exitError{code: 6, reason: "PDF has 214 pages, limit 200"}, reason: "PDF has 214 pages, limit 200"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			payload := rendererPDF("one")
+			runner := &fakeCommandRunner{run: func(context.Context, string, string, ...string) error { return testCase.exit }}
+			_, err := pdfiumEngine(t, runner).Render(context.Background(), renderRequest(payload, documentrender.FormatPDF, "pdfium-v1", 1), payload)
+			if !errors.Is(err, documentrender.ErrRequestInvalid) || !strings.Contains(err.Error(), testCase.reason) {
+				t.Fatalf("Render error = %v, want ErrRequestInvalid with %q", err, testCase.reason)
+			}
+		})
+	}
+}
+
+func TestEngineKeepsRasterizationFaultsApartFromInvalidDocuments(t *testing.T) {
+	payload := rendererPDF("one")
+	runner := &fakeCommandRunner{run: func(context.Context, string, string, ...string) error {
+		return exitError{code: 5, reason: "PNG write failed"}
+	}}
+	_, err := pdfiumEngine(t, runner).Render(context.Background(), renderRequest(payload, documentrender.FormatPDF, "pdfium-v1", 1), payload)
+	if err == nil || errors.Is(err, documentrender.ErrRequestInvalid) || !strings.Contains(err.Error(), "PDF rasterization failed") ||
+		!strings.Contains(err.Error(), "PNG write failed") {
+		t.Fatalf("Render error = %v", err)
+	}
+}
+
+func TestEngineRejectsPagesBeyondTheRequestedBudget(t *testing.T) {
 	payload := rendererPDF("one", "two")
-	runner := &fakeCommandRunner{}
-	engine, err := documentrender.NewEngine(documentrender.EngineConfig{
-		RenderConfigID: "pdfium-v1", PDFiumBinary: "pdfium_test", LibreOfficeBinary: "soffice", ScratchRoot: t.TempDir(),
-		MaxRuntime: time.Second, MaxConvertedPDFBytes: 8 << 20, Runner: runner,
-	})
-	if err != nil {
-		t.Fatal(err)
+	page := encodedPage(t, 10, 10)
+	runner := &fakeCommandRunner{run: func(_ context.Context, dir, _ string, _ ...string) error {
+		for index := 0; index < 2; index++ {
+			if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("input.pdf.%d.png", index)), page, 0o600); err != nil {
+				return err
+			}
+		}
+		return nil
+	}}
+	if _, err := pdfiumEngine(t, runner).Render(context.Background(), renderRequest(payload, documentrender.FormatPDF, "pdfium-v1", 1), payload); err == nil {
+		t.Fatal("accepted more rendered pages than the budget")
 	}
-	if _, err := engine.Render(context.Background(), renderRequest(payload, documentrender.FormatPDF, "pdfium-v1", 1), payload); err == nil {
-		t.Fatal("accepted PDF above page budget")
-	}
-	if len(runner.calls) != 0 {
-		t.Fatalf("executed commands before page budget check: %+v", runner.calls)
+}
+
+func TestOSCommandRunnerKeepsTheFailedCommandsReasonAndExitCode(t *testing.T) {
+	err := documentrender.OSCommandRunner{}.Run(context.Background(), t.TempDir(), "/bin/sh", "-c", "echo 'PDF has 9 pages, limit 2' >&2; exit 6")
+	var exit interface{ ExitCode() int }
+	if !errors.As(err, &exit) || exit.ExitCode() != 6 || !strings.Contains(err.Error(), "PDF has 9 pages, limit 2") {
+		t.Fatalf("Run error = %v", err)
 	}
 }
 

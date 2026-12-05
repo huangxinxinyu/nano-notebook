@@ -12,6 +12,10 @@ import (
 var (
 	ErrRequestInvalid  = errors.New("document renderer Request is invalid")
 	ErrManifestInvalid = errors.New("document renderer Manifest is invalid")
+	// ErrRendererUnavailable marks a render that did not run because the
+	// renderer was overloaded or unreachable, not because the document is bad.
+	// Callers should retry it later rather than fail the document.
+	ErrRendererUnavailable = errors.New("document renderer is unavailable")
 )
 
 type Format string

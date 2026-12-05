@@ -194,6 +194,13 @@ func (p *Processor) ProcessLease(ctx context.Context, lease sourcejobs.Lease) (r
 	stage = "source.normalizing"
 	trace.moveStage(stage)
 	rendered, viewerArtifacts, err := p.renderViewerArtifacts(ctx, item, payload)
+	if errors.Is(err, documentrender.ErrRendererUnavailable) {
+		// The renderer was overloaded or unreachable, so the document was
+		// never judged. Return without failing: the lease expires and the job
+		// is retried, and recordAttemptError keeps this cause in case the
+		// attempts run out (retry_exhausted).
+		return fmt.Errorf("render: %w", err)
+	}
 	if err != nil {
 		return p.failTraced(ctx, lease, trace, "extraction_invalid", stage+" render", err)
 	}

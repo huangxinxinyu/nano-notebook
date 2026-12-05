@@ -27,9 +27,10 @@ make test-document-renderer
 - Commands use fixed argument arrays and never invoke a shell.
 - Input bytes and SHA-256, page count, runtime, converted PDF bytes, page pixels, total PNG bytes, archive paths, manifest order, PNG dimensions, and output SHA-256 are all checked.
 - `max_pixels` is passed into Nano's native PDFium CLI and checked before bitmap allocation.
-- Encrypted, password-requiring, malformed, empty, over-page, over-pixel, and over-output documents fail closed and publish no Evidence Revision or viewer artifact.
+- PDFium opens, counts and checks `--max-pages` before rasterizing, so encrypted PDFs with an empty user password (owner-password only, AES-256 included) render. Password-requiring, malformed, empty, over-page, over-pixel, and over-output documents fail closed and publish no Evidence Revision or viewer artifact.
+- At most `NANO_DOCUMENT_RENDERER_MAX_CONCURRENT` renders run; up to `NANO_DOCUMENT_RENDERER_MAX_QUEUED` further requests wait up to `NANO_DOCUMENT_RENDERER_MAX_QUEUE_WAIT` for a slot before the body is read. Only beyond that is the answer 503 `renderer busy`, which the Worker retries instead of failing the Source.
 
-The HTTP response intentionally exposes only stable typed failures. Command stderr is bounded and is not returned to clients.
+The HTTP response intentionally exposes only stable typed failures. A refused document (422) carries the native PDFium CLI's one-line reason, such as `password required` or `PDF has 600 pages, limit 500`; other command stderr is bounded, logged, and not returned to clients.
 
 ## Dependency updates
 

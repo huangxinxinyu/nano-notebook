@@ -1226,3 +1226,47 @@ func TestSourceProcessingFailureKeepsUnderlyingError(t *testing.T) {
 		t.Fatalf("code=%q detail=%v", code, detail)
 	}
 }
+
+func TestSourceProcessingLeavesUnavailableRendererForRetry(t *testing.T) {
+	api := newTestAPI(t)
+	owner := api.register(t, "renderer-busy@example.com")
+	notebookID := createSourceTestNotebook(t, api, owner, "renderer-busy")
+	ownerID := sourceTestUserID(t, api, "renderer-busy@example.com")
+	payload := evidenceTestPDF("Renderer busy evidence.")
+	objectKey := seedProcessableSource(t, api, ownerID, notebookID, "src_renderer_busy", "srcjob_renderer_busy", source.FormatPDF, payload)
+	objects := objectstore.NewMemoryStore()
+	if err := objects.Put(context.Background(), objectKey, payload); err != nil {
+		t.Fatal(err)
+	}
+	queue := sourcejobs.NewQueue(api.db.Pool(), time.Minute)
+	lease, ok, err := queue.Claim(context.Background())
+	if err != nil || !ok {
+		t.Fatalf("Claim=%+v ok=%v err=%v", lease, ok, err)
+	}
+	busy := fmt.Errorf("%w: document renderer returned status 503: renderer busy: no render slot after waiting 4m0s", documentrender.ErrRendererUnavailable)
+	processor := sourceprocessing.NewProcessorWithExtractorTraceAndRenderer(
+		api.db.Pool(), queue, evidence.NewPublisher(api.db.Pool(), objects), objects, newRecordingEvidenceProjection(t, api),
+		sourceprocessing.NewNativeExtractor(nil, sourceprocessing.NativeExtractorConfig{}), fixedDocumentRenderer{err: busy}, nil,
+		sourceprocessing.Config{ExtractionConfigID: "extract-native-v1", MaxSourceBytes: 1 << 20, MaxNormalizedRunes: 10_000,
+			RenderConfigID: "pdfium-v1", RenderMaxPages: 10, RenderDPI: 144, RenderMaxPixelsPerPage: 1_000_000, RenderMaxOutputBytes: 1 << 20},
+	)
+	if err := processor.ProcessLease(context.Background(), lease); !errors.Is(err, documentrender.ErrRendererUnavailable) {
+		t.Fatalf("ProcessLease error = %v, want ErrRendererUnavailable", err)
+	}
+	// Not failed: the job keeps its lease, is retried when the lease expires,
+	// and keeps the reason in case its attempts run out.
+	var status string
+	var code, detail *string
+	var state source.State
+	if err := api.db.Pool().QueryRow(context.Background(), `
+		select j.status, j.last_error_code, j.last_error_detail, s.state
+		from source_processing_jobs j join source_sources s on s.id=j.source_id
+		where j.id=$1
+	`, lease.ID).Scan(&status, &code, &detail, &state); err != nil {
+		t.Fatal(err)
+	}
+	if status != "running" || code != nil || state == source.StateFailed || detail == nil ||
+		!strings.Contains(*detail, "source.normalizing: render: document renderer is unavailable") || !strings.Contains(*detail, "renderer busy") {
+		t.Fatalf("status=%q code=%v state=%q detail=%v", status, code, state, detail)
+	}
+}

@@ -32,6 +32,8 @@ type rendererConfig struct {
 	MaxPixelsPerPage     int64
 	MaxOutputBytes       int64
 	MaxConcurrent        int
+	MaxQueued            int
+	MaxQueueWait         time.Duration
 }
 
 func main() {
@@ -66,7 +68,7 @@ func main() {
 	handler, err := documentrender.NewServiceHandler(engine, documentrender.ServiceConfig{
 		ServiceToken: config.ServiceToken, RenderConfigID: config.RenderConfigID, MaxInputBytes: config.MaxInputBytes,
 		MaxPages: config.MaxPages, MaxPixelsPerPage: config.MaxPixelsPerPage, MaxOutputBytes: config.MaxOutputBytes,
-		MaxConcurrent: config.MaxConcurrent,
+		MaxConcurrent: config.MaxConcurrent, MaxQueued: config.MaxQueued, MaxQueueWait: config.MaxQueueWait,
 	})
 	if err != nil {
 		slog.Error("document renderer Service invalid", "error", err)
@@ -88,7 +90,9 @@ func main() {
 	}()
 	server := &http.Server{
 		Addr: config.Addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second,
-		WriteTimeout: config.MaxRuntime + 10*time.Second, IdleTimeout: 30 * time.Second,
+		// A request may wait for a render slot, read its body, render, then
+		// write the archive; the margin covers the body and the write.
+		WriteTimeout: config.MaxQueueWait + config.MaxRuntime + 30*time.Second, IdleTimeout: 30 * time.Second,
 	}
 	serverDone := make(chan error, 1)
 	go func() {
@@ -148,6 +152,17 @@ func loadRendererConfig() (rendererConfig, error) {
 	if err != nil {
 		return rendererConfig{}, err
 	}
+	// Rendering is fast (214 pages in 3.1 s measured), so a full queue of 32
+	// drains in about a minute at 2 slots; 4 minutes leaves a wide margin and
+	// only sustained overload answers "renderer busy".
+	maxQueued, err := rendererEnvInt("NANO_DOCUMENT_RENDERER_MAX_QUEUED", 32)
+	if err != nil {
+		return rendererConfig{}, err
+	}
+	maxQueueWait, err := rendererEnvDuration("NANO_DOCUMENT_RENDERER_MAX_QUEUE_WAIT", 4*time.Minute)
+	if err != nil {
+		return rendererConfig{}, err
+	}
 	config := rendererConfig{
 		Addr:              rendererEnv("NANO_DOCUMENT_RENDERER_ADDR", "127.0.0.1:8084"),
 		ServiceToken:      rendererEnv("NANO_DOCUMENT_RENDERER_SERVICE_TOKEN", "nano-local-renderer-token"),
@@ -157,12 +172,14 @@ func loadRendererConfig() (rendererConfig, error) {
 		ScratchRoot:       rendererEnv("NANO_DOCUMENT_RENDERER_SCRATCH_ROOT", os.TempDir()),
 		MaxRuntime:        maxRuntime, MaxInputBytes: maxInput, MaxConvertedPDFBytes: maxConverted,
 		MaxPages: maxPages, MaxPixelsPerPage: maxPixels, MaxOutputBytes: maxOutput, MaxConcurrent: maxConcurrent,
+		MaxQueued: maxQueued, MaxQueueWait: maxQueueWait,
 	}
 	if config.Addr == "" || config.ServiceToken == "" || config.RenderConfigID == "" || config.PDFiumBinary == "" ||
 		config.LibreOfficeBinary == "" || config.ScratchRoot == "" || config.MaxRuntime <= 0 || config.MaxRuntime > 10*time.Minute ||
 		config.MaxInputBytes < 1 || config.MaxInputBytes > 100*1024*1024 || config.MaxConvertedPDFBytes < 1 || config.MaxConvertedPDFBytes > 1<<30 ||
 		config.MaxPages < 1 || config.MaxPages > 500 || config.MaxPixelsPerPage < 1 || config.MaxPixelsPerPage > 100_000_000 ||
-		config.MaxOutputBytes < 1 || config.MaxOutputBytes > 2<<30 || config.MaxConcurrent < 1 || config.MaxConcurrent > 64 {
+		config.MaxOutputBytes < 1 || config.MaxOutputBytes > 2<<30 || config.MaxConcurrent < 1 || config.MaxConcurrent > 64 ||
+		config.MaxQueued < 0 || config.MaxQueued > 1024 || config.MaxQueueWait <= 0 || config.MaxQueueWait > 30*time.Minute {
 		return rendererConfig{}, errors.New("document renderer configuration is incomplete or inconsistent")
 	}
 	return config, nil
