@@ -101,3 +101,23 @@ func TestArtifactValidatorRejectsInvalidPublicationContracts(t *testing.T) {
 		})
 	}
 }
+
+func TestFinalizeReplacesNULSoPostgreSQLCanStoreTheText(t *testing.T) {
+	text := "Page\x00one\n\nTwo\x00"
+	artifact, err := normalize.Finalize(normalize.Artifact{
+		SchemaVersion: "nano.normalized-source.v1", SourceID: "src_nul", ExtractionConfigID: "extract-text-v1", Format: "txt",
+		Text: text,
+		Blocks: []normalize.Block{
+			{ID: "block_000001", Ordinal: 0, Kind: "paragraph", Text: "Page\x00one", StartRune: 0, EndRune: 8},
+			{ID: "block_000002", Ordinal: 1, Kind: "paragraph", Text: "Two\x00", StartRune: 10, EndRune: 14},
+		},
+		Coverage: normalize.Coverage{Status: "complete", TotalRunes: 14, Gaps: []normalize.Gap{}},
+	})
+	if err != nil {
+		t.Fatalf("Finalize: %v", err)
+	}
+	if artifact.Text != "Page one\n\nTwo " || artifact.Blocks[0].Text != "Page one" || artifact.Blocks[1].Text != "Two " ||
+		bytes.Contains(artifact.CanonicalJSON, []byte(`\u0000`)) {
+		t.Fatalf("artifact text=%q blocks=%+v", artifact.Text, artifact.Blocks)
+	}
+}

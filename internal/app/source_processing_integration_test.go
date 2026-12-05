@@ -32,6 +32,7 @@ import (
 	"github.com/huangxinxinyu/nano-notebook/internal/sourceprocessing"
 	"github.com/huangxinxinyu/nano-notebook/internal/sourceprojection"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -1268,5 +1269,44 @@ func TestSourceProcessingLeavesUnavailableRendererForRetry(t *testing.T) {
 	if status != "running" || code != nil || state == source.StateFailed || detail == nil ||
 		!strings.Contains(*detail, "source.normalizing: render: document renderer is unavailable") || !strings.Contains(*detail, "renderer busy") {
 		t.Fatalf("status=%q code=%v state=%q detail=%v", status, code, state, detail)
+	}
+}
+
+type dataExceptionPublisher struct{}
+
+func (dataExceptionPublisher) Publish(context.Context, evidence.PublishCommand) (evidence.Revision, bool, error) {
+	return evidence.Revision{}, false, &pgconn.PgError{Code: "22021", Message: `invalid byte sequence for encoding "UTF8": 0x00`}
+}
+
+func TestSourceProcessingFailsDataExceptionsWithoutRetry(t *testing.T) {
+	api := newTestAPI(t)
+	owner := api.register(t, "data-exception@example.com")
+	notebookID := createSourceTestNotebook(t, api, owner, "data-exception")
+	ownerID := sourceTestUserID(t, api, "data-exception@example.com")
+	payload := []byte("# Evidence\n\nText that PostgreSQL will refuse.\n")
+	objectKey := seedProcessableSource(t, api, ownerID, notebookID, "src_data_exception", "srcjob_data_exception", source.FormatTXT, payload)
+	objects := objectstore.NewMemoryStore()
+	if err := objects.Put(context.Background(), objectKey, payload); err != nil {
+		t.Fatal(err)
+	}
+	queue := sourcejobs.NewQueue(api.db.Pool(), time.Minute)
+	lease, ok, err := queue.Claim(context.Background())
+	if err != nil || !ok || lease.SourceID != "src_data_exception" {
+		t.Fatalf("Claim=%+v ok=%v err=%v", lease, ok, err)
+	}
+	processor := sourceprocessing.NewProcessor(api.db.Pool(), queue, dataExceptionPublisher{}, objects,
+		sourceprojection.New(api.db.Pool(), &memoryVectorStore{}, deterministicEmbedder{}), sourceprocessing.Config{
+			ExtractionConfigID: "extract-text-v1", MaxSourceBytes: 1 << 20, MaxNormalizedRunes: 10_000,
+		})
+	if err := processor.ProcessLease(context.Background(), lease); err != nil {
+		t.Fatalf("ProcessLease: %v", err)
+	}
+	var status, code string
+	var detail *string
+	if err := api.db.Pool().QueryRow(context.Background(), `select status,last_error_code,last_error_detail from source_processing_jobs where id=$1`, lease.ID).Scan(&status, &code, &detail); err != nil {
+		t.Fatal(err)
+	}
+	if status != "failed" || code != "extraction_invalid" || detail == nil || !strings.Contains(*detail, "SQLSTATE 22021") {
+		t.Fatalf("status=%q code=%q detail=%v", status, code, detail)
 	}
 }

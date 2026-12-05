@@ -22,6 +22,7 @@ import (
 	"github.com/huangxinxinyu/nano-notebook/internal/sourcemap"
 	"github.com/huangxinxinyu/nano-notebook/internal/webreader"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -151,6 +152,13 @@ func (p *Processor) ProcessLease(ctx context.Context, lease sourcejobs.Lease) (r
 	trace := newSourceProcessingTrace(p.traceSink, lease, p.config)
 	stage := "source.validating"
 	defer func() {
+		var pgErr *pgconn.PgError
+		if errors.As(resultErr, &pgErr) && strings.HasPrefix(pgErr.Code, "22") {
+			// SQLSTATE class 22 (data exception, e.g. an invalid byte
+			// sequence) rejects this Source's data on every attempt, so fail
+			// now instead of after three lease-expiry retries.
+			resultErr = p.failTraced(ctx, lease, trace, "extraction_invalid", stage, resultErr)
+		}
 		p.recordAttemptError(ctx, lease, stage, resultErr)
 		trace.finish(ctx, resultErr)
 	}()

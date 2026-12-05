@@ -203,6 +203,13 @@ func (p *Projection) loadUnits(ctx context.Context, command sourceprocessing.Pro
 
 func (p *Projection) embed(ctx context.Context, version retrieval.IndexVersion, sourceTitle string, texts []string) ([][]float32, error) {
 	vectors, err := embedTexts(ctx, p.embedder, version, sourceTitle, texts)
+	var modelErr *models.ModelError
+	if errors.As(err, &modelErr) && (modelErr.Kind == models.ErrorTimeout || modelErr.Kind == models.ErrorUnavailable) {
+		// A slow or unreachable embedding provider says nothing about the
+		// Source; returning it unwrapped leaves the job for the lease-expiry
+		// retry instead of failing it as projection_invalid.
+		return nil, fmt.Errorf("embed chunks: %w", err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", sourceprocessing.ErrProjectionInvalid, err)
 	}
