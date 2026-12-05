@@ -25,7 +25,8 @@
           "name": "gemini-embedding-local",
           "value": "env.GEMINI_API_KEY",
           "models": [
-            "gemini-embedding-2"
+            "gemini-embedding-2",
+            "gemini-2.5-flash"
           ],
           "weight": 1
         }

@@ -30,11 +30,19 @@ Bifrost resolves from `infra/compose/.env`, which stays gitignored:
 | Variable | Provider | When missing |
 |---|---|---|
 | `OPENROUTER_API_KEY` | `openrouter` (chat generation) | Chat, Research and Studio fail |
-| `GEMINI_API_KEY` | `gemini` (retrieval embeddings) | Source processing and retrieval fail |
+| `GEMINI_API_KEY` | `gemini` (retrieval embeddings, Source vision) | Source processing and retrieval fail; image Sources and PDF pages without a text layer cannot be read |
 | `COHERE_API_KEY` | `cohere` (evidence reranking) | Bifrost still starts; search falls back to RRF-only ordering |
 
+A key serves only the models in its `models` list; any other model gets an
+immediate Bifrost 400. The `gemini` key lists `gemini-embedding-2` and
+`gemini-2.5-flash`, the Worker's `NANO_SOURCE_VISION_MODEL` default. No
+provider serves the transcription default `openai/whisper-1`, so audio
+Sources fail until one is added.
+
 `config_test.go` rejects any literal credential in either file and keeps the
-two files identical apart from key labels.
+two files identical apart from key labels. `cmd/worker` tests check that the
+Worker's default models and the models pinned by the default Agent release
+are routable here.
 
 ## Changing providers
 
