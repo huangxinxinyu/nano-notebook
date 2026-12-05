@@ -10,9 +10,11 @@ import (
 	"errors"
 	"image/png"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type ServiceConfig struct {
@@ -78,16 +80,23 @@ func (h *ServiceHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case h.admission <- struct{}{}:
 		defer func() { <-h.admission }()
 	default:
+		slog.Warn("document render rejected: renderer busy", "source_id", request.SourceID, "input_bytes", len(payload))
 		http.Error(w, "renderer busy", http.StatusServiceUnavailable)
 		return
 	}
+	started := time.Now()
 	result, err := h.renderer.Render(r.Context(), request, payload)
 	if err != nil {
+		slog.Warn("document render failed", "source_id", request.SourceID, "input_bytes", len(payload),
+			"elapsed_ms", time.Since(started).Milliseconds(), "error", err)
 		http.Error(w, "render failed", http.StatusUnprocessableEntity)
 		return
 	}
+	slog.Info("document rendered", "source_id", request.SourceID, "input_bytes", len(payload),
+		"pages", len(result.Assets), "elapsed_ms", time.Since(started).Milliseconds())
 	encoded, err := encodeArchive(request, result)
 	if err != nil {
+		slog.Warn("document render output invalid", "source_id", request.SourceID, "error", err)
 		http.Error(w, "invalid render output", http.StatusInternalServerError)
 		return
 	}

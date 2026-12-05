@@ -500,6 +500,14 @@ create index if not exists source_processing_jobs_claim_idx
 	on source_processing_jobs(available_at, created_at, id)
 	where status = 'queued';
 
+-- The underlying error behind last_error_code, prefixed with the processing
+-- stage that raised it. A retryable error is kept too, so a job that ends in
+-- retry_exhausted still says why its attempts failed.
+alter table source_processing_jobs add column if not exists last_error_detail text;
+alter table source_processing_jobs drop constraint if exists source_processing_jobs_error_detail_check;
+alter table source_processing_jobs add constraint source_processing_jobs_error_detail_check
+	check (last_error_detail is null or char_length(last_error_detail) <= 2000);
+
 create table if not exists source_purge_jobs (
 	id text primary key,
 	source_id text not null,

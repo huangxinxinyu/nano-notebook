@@ -1179,3 +1179,50 @@ func sourceProcessingMediaType(format source.Format) string {
 	}
 	return "text/plain"
 }
+
+func TestSourceProcessingFailureKeepsUnderlyingError(t *testing.T) {
+	api := newTestAPI(t)
+	owner := api.register(t, "failure-detail@example.com")
+	notebookID := createSourceTestNotebook(t, api, owner, "failure-detail")
+	ownerID := sourceTestUserID(t, api, "failure-detail@example.com")
+	payload := []byte("content whose recorded digest is wrong")
+	objectKey := seedProcessableSource(t, api, ownerID, notebookID, "src_failure_detail", "srcjob_failure_detail", source.FormatTXT, payload)
+	if _, err := api.db.Pool().Exec(context.Background(), `update source_sources set content_sha256=repeat('0',64) where id='src_failure_detail'`); err != nil {
+		t.Fatal(err)
+	}
+	queue := sourcejobs.NewQueue(api.db.Pool(), time.Minute)
+	lease, ok, err := queue.Claim(context.Background())
+	if err != nil || !ok || lease.SourceID != "src_failure_detail" {
+		t.Fatalf("Claim=%+v ok=%v err=%v", lease, ok, err)
+	}
+	// A retried attempt's error is kept while the job stays leased.
+	if err := queue.RecordAttemptError(context.Background(), lease.ID, lease.LeaseToken, "source.indexing: qdrant unavailable"); err != nil {
+		t.Fatal(err)
+	}
+	var detail *string
+	if err := api.db.Pool().QueryRow(context.Background(), `select last_error_detail from source_processing_jobs where id=$1`, lease.ID).Scan(&detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail == nil || *detail != "source.indexing: qdrant unavailable" {
+		t.Fatalf("attempt detail=%v", detail)
+	}
+
+	objects := objectstore.NewMemoryStore()
+	if err := objects.Put(context.Background(), objectKey, payload); err != nil {
+		t.Fatal(err)
+	}
+	processor := sourceprocessing.NewProcessor(api.db.Pool(), queue, evidence.NewPublisher(api.db.Pool(), objects), objects,
+		sourceprojection.New(api.db.Pool(), &memoryVectorStore{}, deterministicEmbedder{}), sourceprocessing.Config{
+			ExtractionConfigID: "extract-text-v1", MaxSourceBytes: 1 << 20, MaxNormalizedRunes: 10_000,
+		})
+	if err := processor.ProcessLease(context.Background(), lease); err != nil {
+		t.Fatalf("ProcessLease: %v", err)
+	}
+	var code string
+	if err := api.db.Pool().QueryRow(context.Background(), `select last_error_code,last_error_detail from source_processing_jobs where id=$1`, lease.ID).Scan(&code, &detail); err != nil {
+		t.Fatal(err)
+	}
+	if code != "source_integrity_mismatch" || detail == nil || !strings.HasPrefix(*detail, "source.validating original object: stored ") {
+		t.Fatalf("code=%q detail=%v", code, detail)
+	}
+}

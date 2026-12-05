@@ -91,8 +91,11 @@ func (e *Engine) Render(ctx context.Context, request Request, payload []byte) (R
 		}
 	}
 	pageCount, err := boundedPDFPageCount(pdfPath, e.config.MaxConvertedPDFBytes)
-	if err != nil || pageCount < 1 || pageCount > request.MaxPages {
-		return Result{}, ErrRequestInvalid
+	if err != nil {
+		return Result{}, fmt.Errorf("%w: PDF page count: %v", ErrRequestInvalid, err)
+	}
+	if pageCount < 1 || pageCount > request.MaxPages {
+		return Result{}, fmt.Errorf("%w: PDF has %d pages, limit %d", ErrRequestInvalid, pageCount, request.MaxPages)
 	}
 	scale := strconv.FormatFloat(float64(request.DPI)/72, 'f', -1, 64)
 	maxPixels := strconv.FormatInt(request.MaxPixelsPerPage, 10)

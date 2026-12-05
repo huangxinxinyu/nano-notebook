@@ -69,7 +69,10 @@ func (a *HTTPAdapter) Render(ctx context.Context, request Request, input []byte)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK || !strings.HasPrefix(response.Header.Get("Content-Type"), "application/zip") {
-		return Result{}, fmt.Errorf("document renderer returned status %d", response.StatusCode)
+		// The renderer answers errors with a short reason ("renderer busy",
+		// "render failed"); keep it, since the status alone conflates them.
+		reason, _ := io.ReadAll(io.LimitReader(response.Body, 256))
+		return Result{}, fmt.Errorf("document renderer returned status %d: %s", response.StatusCode, strings.TrimSpace(string(reason)))
 	}
 	archiveLimit := request.MaxOutputBytes + 1<<20
 	encoded, err := io.ReadAll(io.LimitReader(response.Body, archiveLimit+1))
