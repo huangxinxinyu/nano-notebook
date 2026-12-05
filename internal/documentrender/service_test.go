@@ -92,3 +92,53 @@ func TestServiceRejectsMissingAuthenticationAndOversizedInputBeforeRendering(t *
 		t.Fatalf("oversized status=%d payload=%q", response.Code, renderer.payload)
 	}
 }
+
+func TestServiceCarriesTheUnencryptedCopyAndRejectsATamperedOne(t *testing.T) {
+	payload := []byte("%PDF encrypted fixture")
+	inputDigest := sha256.Sum256(payload)
+	page := encodedPage(t, 320, 200)
+	pageDigest := sha256.Sum256(page)
+	unencrypted := []byte("%PDF unencrypted copy")
+	copyDigest := sha256.Sum256(unencrypted)
+	manifest := documentrender.Manifest{
+		SchemaVersion: 1, SourceID: "src_encrypted", Format: documentrender.FormatPDF,
+		InputSHA256: hex.EncodeToString(inputDigest[:]), RenderConfigID: "pdfium-v1",
+		Pages:          []documentrender.Page{{Ordinal: 1, Width: 320, Height: 200, MediaType: "image/png", Bytes: int64(len(page)), SHA256: hex.EncodeToString(pageDigest[:]), Filename: "page-000001.png"}},
+		UnencryptedPDF: &documentrender.Document{Bytes: int64(len(unencrypted)), SHA256: hex.EncodeToString(copyDigest[:]), Filename: "unencrypted.pdf"},
+	}
+	request := documentrender.Request{
+		SchemaVersion: 1, SourceID: "src_encrypted", Format: documentrender.FormatPDF,
+		InputSHA256: hex.EncodeToString(inputDigest[:]), InputBytes: int64(len(payload)), RenderConfigID: "pdfium-v1",
+		MaxPages: 2, DPI: 144, MaxPixelsPerPage: 1_000_000, MaxOutputBytes: 1 << 20,
+	}
+	for name, copyPayload := range map[string][]byte{"intact": unencrypted, "tampered": []byte("%PDF other bytes!!!!!")} {
+		t.Run(name, func(t *testing.T) {
+			renderer := &recordingRenderer{result: documentrender.Result{
+				Manifest: manifest, Assets: []documentrender.Asset{{Page: manifest.Pages[0], Payload: page}}, UnencryptedPDF: copyPayload,
+			}}
+			handler, err := documentrender.NewServiceHandler(renderer, documentrender.ServiceConfig{
+				ServiceToken: "renderer-token", RenderConfigID: "pdfium-v1", MaxInputBytes: 1 << 20,
+				MaxPages: 10, MaxPixelsPerPage: 2_000_000, MaxOutputBytes: 4 << 20, MaxConcurrent: 2,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := httptest.NewServer(handler)
+			defer server.Close()
+			adapter, err := documentrender.NewHTTPAdapter(documentrender.HTTPConfig{Endpoint: server.URL, ServiceToken: "renderer-token", HTTPClient: server.Client()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := adapter.Render(context.Background(), request, payload)
+			if name == "tampered" {
+				if err == nil {
+					t.Fatal("a copy that does not match its manifest digest was accepted")
+				}
+				return
+			}
+			if err != nil || !bytes.Equal(result.UnencryptedPDF, unencrypted) || result.Manifest.UnencryptedPDF == nil {
+				t.Fatalf("Render err=%v copy=%q manifest=%+v", err, result.UnencryptedPDF, result.Manifest.UnencryptedPDF)
+			}
+		})
+	}
+}

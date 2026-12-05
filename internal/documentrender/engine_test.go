@@ -95,7 +95,11 @@ func TestEngineRendersEncryptedPDFThatPDFiumOpensWithoutPassword(t *testing.T) {
 	payload := rendererPDF("owner password only")
 	payload = bytes.Replace(payload, []byte("/Root 1 0 R"), []byte("/Root 1 0 R /Encrypt << /Filter /Standard /V 5 /R 6 /Length 256 >>"), 1)
 	page := encodedPage(t, 612, 792)
+	unencrypted := rendererPDF("owner password only")
 	runner := &fakeCommandRunner{run: func(_ context.Context, dir, _ string, _ ...string) error {
+		if err := os.WriteFile(filepath.Join(dir, "input.pdf.unencrypted.pdf"), unencrypted, 0o600); err != nil {
+			return err
+		}
 		return os.WriteFile(filepath.Join(dir, "input.pdf.0.png"), page, 0o600)
 	}}
 	result, err := pdfiumEngine(t, runner).Render(context.Background(), renderRequest(payload, documentrender.FormatPDF, "pdfium-v1", 5), payload)
@@ -104,6 +108,12 @@ func TestEngineRendersEncryptedPDFThatPDFiumOpensWithoutPassword(t *testing.T) {
 	}
 	if len(runner.calls) != 1 || len(result.Assets) != 1 || !bytes.Equal(result.Assets[0].Payload, page) {
 		t.Fatalf("calls=%+v result=%+v", runner.calls, result)
+	}
+	// PDFium's unencrypted copy travels with the pages for text extraction.
+	digest := sha256.Sum256(unencrypted)
+	if !bytes.Equal(result.UnencryptedPDF, unencrypted) || result.Manifest.UnencryptedPDF == nil ||
+		*result.Manifest.UnencryptedPDF != (documentrender.Document{Bytes: int64(len(unencrypted)), SHA256: hex.EncodeToString(digest[:]), Filename: "unencrypted.pdf"}) {
+		t.Fatalf("unencrypted copy=%d bytes manifest=%+v", len(result.UnencryptedPDF), result.Manifest.UnencryptedPDF)
 	}
 }
 

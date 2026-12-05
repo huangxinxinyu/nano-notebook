@@ -168,6 +168,18 @@ func (e *Engine) collect(request Request, pdfPath string) (Result, error) {
 		manifest.Pages = append(manifest.Pages, page)
 		result.Assets = append(result.Assets, Asset{Page: page, Payload: payload})
 	}
+	// PDFium leaves an unencrypted copy beside an encrypted input. Without it
+	// the Source still renders; only text extraction may fail, with its cause.
+	unencryptedPath := pdfPath + ".unencrypted.pdf"
+	if request.Format == FormatPDF && validateRegularFile(unencryptedPath, request.MaxOutputBytes) == nil {
+		payload, err := readRegularFile(unencryptedPath, request.MaxOutputBytes)
+		if err != nil {
+			return Result{}, ErrManifestInvalid
+		}
+		digest := sha256.Sum256(payload)
+		manifest.UnencryptedPDF = &Document{Bytes: int64(len(payload)), SHA256: hex.EncodeToString(digest[:]), Filename: UnencryptedPDFFilename}
+		result.UnencryptedPDF = payload
+	}
 	result.Manifest = manifest
 	if err := Validate(request, manifest); err != nil {
 		return Result{}, err

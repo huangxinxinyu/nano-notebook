@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -10,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "fpdf_save.h"
 #include "fpdfview.h"
 
 namespace {
@@ -150,6 +152,32 @@ const char* LoadFailureReason(unsigned long error) {
   }
 }
 
+// FileWriter streams FPDF_SaveAsCopy output into a file.
+struct FileWriter : FPDF_FILEWRITE {
+  std::ofstream* output;
+};
+
+int WriteBlock(FPDF_FILEWRITE* writer, const void* data, unsigned long size) {
+  auto* file = static_cast<FileWriter*>(writer)->output;
+  file->write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
+  return file->good() ? 1 : 0;
+}
+
+// WriteUnencryptedCopy saves the document without its security handler, so
+// text extraction can read an owner-password-only PDF (AES-256 included) that
+// the Go parser cannot decrypt. A failure only costs that copy.
+bool WriteUnencryptedCopy(FPDF_DOCUMENT document, const std::string& path) {
+  std::ofstream file(path, std::ios::binary | std::ios::trunc);
+  FileWriter writer;
+  writer.version = 1;
+  writer.WriteBlock = WriteBlock;
+  writer.output = &file;
+  const bool saved = FPDF_SaveAsCopy(document, &writer, FPDF_REMOVE_SECURITY) && file.good();
+  file.close();
+  if (!saved) std::remove(path.c_str());
+  return saved;
+}
+
 }  // namespace
 
 // Exit codes: 2 usage, 3 document cannot be opened or has no pages, 4 page
@@ -188,6 +216,10 @@ int main(int argc, char** argv) {
   if (pages > max_pages) {
     std::cerr << "PDF has " << pages << " pages, limit " << max_pages << "\n";
     return 6;
+  }
+  if (FPDF_GetSecurityHandlerRevision(document.get()) != -1 &&
+      !WriteUnencryptedCopy(document.get(), std::string(input) + ".unencrypted.pdf")) {
+    std::cerr << "PDFium could not save an unencrypted copy\n";
   }
   for (int index = 0; index < pages; ++index) {
     Page page(document.get(), index);

@@ -220,6 +220,17 @@ func encodeArchive(request Request, result Result) ([]byte, error) {
 			return nil, err
 		}
 	}
+	if document := result.Manifest.UnencryptedPDF; document != nil {
+		digest := sha256.Sum256(result.UnencryptedPDF)
+		if int64(len(result.UnencryptedPDF)) != document.Bytes || hex.EncodeToString(digest[:]) != document.SHA256 {
+			return nil, ErrManifestInvalid
+		}
+		if err := writeArchiveFile(archive, document.Filename, result.UnencryptedPDF); err != nil {
+			return nil, err
+		}
+	} else if result.UnencryptedPDF != nil {
+		return nil, ErrManifestInvalid
+	}
 	if err := archive.Close(); err != nil {
 		return nil, err
 	}

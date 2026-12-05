@@ -94,7 +94,7 @@ func (a *HTTPAdapter) Render(ctx context.Context, request Request, input []byte)
 
 func decodeArchive(request Request, encoded []byte) (Result, error) {
 	archive, err := zip.NewReader(bytes.NewReader(encoded), int64(len(encoded)))
-	if err != nil || len(archive.File) < 2 || len(archive.File) > request.MaxPages+1 {
+	if err != nil || len(archive.File) < 2 || len(archive.File) > request.MaxPages+2 {
 		return Result{}, ErrManifestInvalid
 	}
 	files := make(map[string]*zip.File, len(archive.File))
@@ -144,6 +144,19 @@ func decodeArchive(request Request, encoded []byte) (Result, error) {
 		}
 		result.Assets = append(result.Assets, Asset{Page: page, Payload: payload})
 		delete(files, page.Filename)
+	}
+	if document := manifest.UnencryptedPDF; document != nil {
+		file := files[document.Filename]
+		if file == nil || file.UncompressedSize64 != uint64(document.Bytes) {
+			return Result{}, ErrManifestInvalid
+		}
+		payload, err := readZipFile(file, document.Bytes)
+		digest := sha256.Sum256(payload)
+		if err != nil || hex.EncodeToString(digest[:]) != document.SHA256 {
+			return Result{}, ErrManifestInvalid
+		}
+		result.UnencryptedPDF = payload
+		delete(files, document.Filename)
 	}
 	delete(files, "manifest.json")
 	if len(files) != 0 {

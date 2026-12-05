@@ -214,7 +214,14 @@ func (p *Processor) ProcessLease(ctx context.Context, lease sourcejobs.Lease) (r
 	}
 	var artifact normalize.Artifact
 	if extractor, ok := p.extractor.(RenderedExtractor); ok && (item.Format == source.FormatPDF || item.Format == source.FormatPPTX) {
-		artifact, err = extractor.ExtractRendered(ctx, item, payload, p.config.ExtractionConfigID, rendered)
+		textPayload := payload
+		if item.Format == source.FormatPDF && len(rendered.UnencryptedPDF) > 0 {
+			// The renderer saved this encrypted PDF without its security
+			// handler; the Go parser cannot decrypt AES-256 itself. The
+			// original stays the Source's payload and identity.
+			textPayload = rendered.UnencryptedPDF
+		}
+		artifact, err = extractor.ExtractRendered(ctx, item, textPayload, p.config.ExtractionConfigID, rendered)
 	} else {
 		artifact, err = p.extractor.Extract(ctx, item, payload, p.config.ExtractionConfigID)
 	}
