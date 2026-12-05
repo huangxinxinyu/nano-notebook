@@ -71,6 +71,9 @@ func (a inspectSourceAction) Execute(ctx context.Context, request ActionRequest)
 	if a.backend == nil || request.Attempt.RunID == "" {
 		return ActionResult{}, ErrSourceInspectionUnavailable
 	}
+	if result, answered, err := awaitResearchSourceImport(ctx, a.backend, request, input.SourceID); err != nil || answered {
+		return result, err
+	}
 	output, err := a.backend.InspectSource(ctx, request.Attempt, input.SourceID)
 	if err != nil {
 		switch {

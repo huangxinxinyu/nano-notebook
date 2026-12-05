@@ -49,7 +49,7 @@ func TestResearchWorkspacePathIsRunScopedMarkdownOrData(t *testing.T) {
 
 func TestWriteResearchFileStoresImmutableActionAddressedObject(t *testing.T) {
 	store := objectstore.NewMemoryStore()
-	action := newWriteResearchFileAction(store)
+	action := newWriteResearchFileAction(store, nil)
 	request := ActionRequest{
 		ActionID: "decision:7/action:2",
 		Input:    json.RawMessage(`{"path":"sections/recommendation.md","content":"## Recommendation\n\nAdopt the checkpoint boundary."}`),
@@ -175,7 +175,7 @@ func TestResearchWorkspaceToolsAreCrashReplaySafe(t *testing.T) {
 	store := objectstore.NewMemoryStore()
 	index := researchWorkspaceIndexStub{snapshot: researchWorkspaceSnapshot{Files: map[string]researchWorkspaceFile{}}}
 	for _, action := range []Action{
-		newWriteResearchFileAction(store), newEditResearchFileAction(store, index), newReadResearchFileAction(store, index),
+		newWriteResearchFileAction(store, nil), newEditResearchFileAction(store, index), newReadResearchFileAction(store, index),
 		newListResearchFilesAction(index), newAssembleResearchReportAction(store, index),
 	} {
 		policy, ok := action.(CrashReplayPolicy)
@@ -194,7 +194,7 @@ func mustWorkspaceObject(t *testing.T, ctx context.Context, store objectstore.St
 		}
 		return file
 	}
-	result, err := newWriteResearchFileAction(store).Execute(ctx, ActionRequest{
+	result, err := newWriteResearchFileAction(store, nil).Execute(ctx, ActionRequest{
 		ActionID: actionID, Attempt: Attempt{RunID: runID},
 		Input: mustJSON(t, map[string]string{"path": path, "content": content}),
 	})
