@@ -26,7 +26,7 @@ Nano Notebook 专注于严谨、有据可查的研究，不做通用聊天。
 | 后端 | Go 模块化单体，PostgreSQL、Qdrant、Kafka、ClickHouse、Redis |
 | 对象存储 | S3 兼容：本地用 SeaweedFS，生产用 AWS S3 |
 | 前端 | React 19、TypeScript、Vite、Tailwind CSS 4、shadcn/ui |
-| 模型网关 | Bifrost：经 OpenRouter 调用 Qwen 和 DeepSeek V4，Gemini embedding，Cohere rerank |
+| 模型网关 | Bifrost：Qwen、DeepSeek V4，Gemini embedding，Cohere rerank |
 | CI/CD | GitHub Actions、Amazon ECR、EC2 |
 | 可观测性 | Durable Agent Trace（自研 Collector）、OpenTelemetry（Trace）、Prometheus + Grafana（Metrics） |
 
