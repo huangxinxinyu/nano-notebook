@@ -1,0 +1,25 @@
+{
+  "identity": "studio.report",
+  "version": 5,
+  "executor": "studio_structured_output",
+  "model_policy": "agent.studio-default@5",
+  "prompts": {
+    "report": "agent.studio-report@1"
+  },
+  "contracts": {
+    "input": "studio.output-request@1",
+    "result": "studio.report-result@1"
+  },
+  "tools": [
+    "search_evidence"
+  ],
+  "children": [],
+  "limits": {
+    "model_calls": 2,
+    "actions": 1,
+    "action_batch": 1,
+    "context_bytes": 65536,
+    "result_bytes": 65536,
+    "attempts": 3
+  }
+}

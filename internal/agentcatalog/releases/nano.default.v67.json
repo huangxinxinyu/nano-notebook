@@ -1,0 +1,13 @@
+{
+  "identity": "nano.default",
+  "version": 67,
+  "roots": {
+    "chat": "chat.leader@11",
+    "research_planner": "research.planner@22",
+    "research": "research.executor@52",
+    "studio_report": "studio.report@5",
+    "studio_flashcards": "studio.flashcards@5",
+    "studio_mind_map": "studio.mind-map@5",
+    "studio_data_table": "studio.data-table@5"
+  }
+}

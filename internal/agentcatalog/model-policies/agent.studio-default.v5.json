@@ -1,0 +1,8 @@
+{
+  "identity": "agent.studio-default",
+  "version": 5,
+  "provider_model": "openrouter/deepseek/deepseek-v4-flash",
+  "temperature": 0,
+  "max_output_tokens": 4096,
+  "timeout_ms": 120000
+}

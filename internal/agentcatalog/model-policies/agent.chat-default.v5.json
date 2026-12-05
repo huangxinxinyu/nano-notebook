@@ -1,0 +1,8 @@
+{
+  "identity": "agent.chat-default",
+  "version": 5,
+  "provider_model": "openrouter/deepseek/deepseek-v4-flash",
+  "temperature": 0,
+  "max_output_tokens": 2048,
+  "timeout_ms": 90000
+}

@@ -26,7 +26,7 @@ Nano Notebook focuses on rigorous evidence-grounded research, not general-purpos
 | Backend | Go, modular monolith with PostgreSQL, Qdrant, Kafka, ClickHouse, Redis |
 | Object storage | S3-compatible: SeaweedFS locally, AWS S3 in production |
 | Frontend | React 19, TypeScript, Vite, Tailwind CSS 4, shadcn/ui |
-| Model gateway | Bifrost — Qwen, DeepSeek V4, Gemini embeddings, Cohere rerank |
+| Model gateway | Bifrost — DeepSeek V4, Gemini embeddings, Cohere rerank |
 | CI/CD | GitHub Actions, Amazon ECR, EC2 |
 | Observability | Durable Agent Trace (custom collector), OpenTelemetry (Traces), Prometheus + Grafana (Metrics) |
 

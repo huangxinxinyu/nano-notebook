@@ -14,7 +14,7 @@ func TestEmbeddedCatalogContainsSprint11ProductionAgents(t *testing.T) {
 		t.Fatal(err)
 	}
 	definitions := catalog.Definitions()
-	if got, want := len(definitions), 95; got != want {
+	if got, want := len(definitions), 100; got != want {
 		t.Fatalf("definitions=%d want=%d", got, want)
 	}
 	want := map[string]struct {
@@ -403,6 +403,26 @@ func TestEmbeddedCatalogContainsSprint11ProductionAgents(t *testing.T) {
 			executor: "studio_structured_output", model: "agent.studio-default@4",
 			tools: []string{"search_evidence"},
 		},
+		"chat.leader@11": {
+			executor: "chat_leader", model: "agent.chat-default@5",
+			tools: []string{"calculate", "current_time", "discover_sources", "read_source", "rewrite_todo_list", "search_evidence", "search_text", "update_todo_status"},
+		},
+		"studio.report@5": {
+			executor: "studio_structured_output", model: "agent.studio-default@5",
+			tools: []string{"search_evidence"},
+		},
+		"studio.flashcards@5": {
+			executor: "studio_structured_output", model: "agent.studio-default@5",
+			tools: []string{"search_evidence"},
+		},
+		"studio.mind-map@5": {
+			executor: "studio_structured_output", model: "agent.studio-default@5",
+			tools: []string{"search_evidence"},
+		},
+		"studio.data-table@5": {
+			executor: "studio_structured_output", model: "agent.studio-default@5",
+			tools: []string{"search_evidence"},
+		},
 	}
 	for _, definition := range definitions {
 		key := definition.Reference().String()
@@ -427,7 +447,7 @@ func TestEmbeddedCatalogContainsSprint11ProductionAgents(t *testing.T) {
 			t.Fatalf("immutable identity missing for %s: %+v", key, definition)
 		}
 	}
-	if got, want := len(catalog.ModelPolicies()), 23; got != want {
+	if got, want := len(catalog.ModelPolicies()), 25; got != want {
 		t.Fatalf("model policies=%d want=%d", got, want)
 	}
 	if got, want := len(catalog.Contracts()), 12; got != want {
@@ -1228,5 +1248,44 @@ func TestReleaseDRB3OnlyCapsScoutsOverDRB2(t *testing.T) {
 	executor.Version, executor.SHA256, executor.SourcePath = prior.Version, prior.SHA256, prior.SourcePath
 	if fmt.Sprintf("%+v", executor) != fmt.Sprintf("%+v", prior) {
 		t.Fatalf("executor=%+v prior=%+v", executor, prior)
+	}
+}
+
+func TestReleaseV67MovesChatAndStudioToFlashAndKeepsResearch(t *testing.T) {
+	catalog, err := LoadEmbedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, ok := catalog.ResolveRelease(MustParseReference("nano.default@67"))
+	previous, previousOK := catalog.ResolveRelease(MustParseReference("nano.default@66"))
+	if !ok || !previousOK || len(release.Roots) != len(previous.Roots) {
+		t.Fatalf("release=%+v previous=%+v", release, previous)
+	}
+	for root, reference := range release.Roots {
+		want := previous.Roots[root]
+		if root != "chat" && !strings.HasPrefix(root, "studio_") {
+			if reference != want {
+				t.Fatalf("%s changed: %s -> %s", root, want, reference)
+			}
+			continue
+		}
+		definition, ok := catalog.ResolveDefinition(reference)
+		prior, priorOK := catalog.ResolveDefinition(want)
+		if !ok || !priorOK || definition.Version != prior.Version+1 || definition.Executor != prior.Executor ||
+			fmt.Sprint(definition.Prompts) != fmt.Sprint(prior.Prompts) || fmt.Sprint(definition.Contracts) != fmt.Sprint(prior.Contracts) ||
+			strings.Join(definition.Tools, ",") != strings.Join(prior.Tools, ",") || definition.Limits != prior.Limits {
+			t.Fatalf("%s: definition=%+v prior=%+v", root, definition, prior)
+		}
+		policy, ok := catalog.ResolveModelPolicy(definition.ModelPolicy)
+		priorPolicy, priorPolicyOK := catalog.ResolveModelPolicy(prior.ModelPolicy)
+		if !ok || !priorPolicyOK || policy.ProviderModel != "openrouter/deepseek/deepseek-v4-flash" ||
+			policy.Temperature != priorPolicy.Temperature || policy.MaxOutputTokens != priorPolicy.MaxOutputTokens ||
+			policy.TimeoutMS <= 73_255 {
+			t.Fatalf("%s: policy=%+v prior=%+v", root, policy, priorPolicy)
+		}
+		resolved, err := catalog.ResolveModelContextPolicy(policy.Reference())
+		if err != nil || resolved.Capability.ProviderModel != policy.ProviderModel || resolved.Capability.InvocationMode != "non_thinking" {
+			t.Fatalf("%s: context=%+v err=%v", root, resolved, err)
+		}
 	}
 }
