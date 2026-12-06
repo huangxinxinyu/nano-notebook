@@ -54,3 +54,33 @@ func TestReservedFinalFallbackNamesTheSubagentsCardsFromExecutor52(t *testing.T)
 		}
 	}
 }
+
+func TestSubagentThatNeverActedGetsARuntimeFinalFromExecutor54(t *testing.T) {
+	runtime := &ResearchRuntime{}
+	// Taken from DRB task 59: a reader started after the tree budget was
+	// spent wrote its first tool call as text and returned it as Final.
+	fake := models.ModelDecision{Final: &models.FinalDraft{Text: "Let me start by reading the URL.\n\n<read_url>\n<url>https://example.com/a</url>\n</read_url>"}}
+	execution := readerExecution("research.executor@54")
+	execution.ToolsClosed = true
+	decision, err := runtime.PrepareDecisionResponse(context.Background(), execution, CheckpointPrefix{}, fake)
+	if err != nil || decision.Final == nil || decision.Final.Text != subagentStarvedFinal {
+		t.Fatalf("decision=%+v err=%v", decision, err)
+	}
+	acted := CheckpointPrefix{Proposals: []AcceptedProposal{{Actions: []AcceptedAction{{Name: "read_url"}}}}}
+	for _, test := range []struct {
+		executor    string
+		toolsClosed bool
+		prefix      CheckpointPrefix
+	}{
+		{"research.executor@54", true, acted},
+		{"research.executor@54", false, CheckpointPrefix{}},
+		{"research.executor@53", true, CheckpointPrefix{}},
+	} {
+		execution := readerExecution(test.executor)
+		execution.ToolsClosed = test.toolsClosed
+		decision, _ := runtime.PrepareDecisionResponse(context.Background(), execution, test.prefix, fake)
+		if decision.Final != nil && decision.Final.Text == subagentStarvedFinal {
+			t.Fatalf("%s toolsClosed=%v replaced the Final", test.executor, test.toolsClosed)
+		}
+	}
+}

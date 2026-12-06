@@ -148,3 +148,29 @@ func TestToolResultAgingIsPinnedByDefinitionVersion(t *testing.T) {
 		t.Fatal("readers age their Results too")
 	}
 }
+
+func TestReaderAgingIgnoresCardOnlyStepsFromExecutor54(t *testing.T) {
+	// One page read followed by one card per Step, as the DRB task 59 reader
+	// did: the page must stay exact while its cards are recorded.
+	units := []ContextUnit{{Kind: ContextUnitUserMessage, MessageID: "msg", Messages: []models.ModelMessage{{Role: models.RoleUser, Content: "read"}}}}
+	units = append(units, agingStep(t, "run_r", 1, "read_url", strings.Repeat("page text ", 600)))
+	for decision := 2; decision <= 12; decision++ {
+		units = append(units, agingStep(t, "run_r", decision, recordClaimActionName, "{}"))
+	}
+	pageAged := func(executor string) bool {
+		out, _ := agedRequestUnits(readerExecution(executor), units)
+		return strings.Contains(out[1].Messages[1].Content, `"content_state":"aged"`)
+	}
+	if pageAged("research.executor@54") {
+		t.Fatal("executor 54 aged the page behind card-only Steps")
+	}
+	if !pageAged("research.executor@53") {
+		t.Fatal("executor 53 changed: its card Steps should still age the page")
+	}
+	for decision := 13; decision <= 21; decision++ {
+		units = append(units, agingStep(t, "run_r", decision, "read_tool_result", strings.Repeat("next page ", 600)))
+	}
+	if !pageAged("research.executor@54") {
+		t.Fatal("executor 54 never aged the page after later reads")
+	}
+}

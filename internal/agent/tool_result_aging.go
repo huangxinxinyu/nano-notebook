@@ -35,6 +35,13 @@ const (
 	// projection unchanged so historical replays are unaffected.
 	researchAgedResultsVersion = 44
 	chatAgedResultsVersion     = 8
+
+	// From research.executor@54 a reader's Steps that only record cards do
+	// not move its aged boundary. Readers often record one card per Step, so
+	// four such Steps aged the page they quoted from; on DRB task 59 a reader
+	// then re-read the same two pages five times and recorded the same cards
+	// up to four times. Card Results are small and never aged themselves.
+	researchReaderCardStepsVersion = 54
 )
 
 // agedResultExemptTools keeps instructions and child findings exact: a Skill
@@ -51,6 +58,9 @@ type toolResultAgingPolicy struct {
 	// checkpoints the compacted reader serves; a Chat lane spans earlier
 	// Runs and the Chat Leader has no read tool.
 	Rehydratable bool
+	// SkipCardOnlySteps leaves Steps whose calls are all record_claim out of
+	// the Step count.
+	SkipCardOnlySteps bool
 }
 
 type toolResultAgingStats struct {
@@ -78,6 +88,7 @@ func toolResultAgingFor(execution Execution) (toolResultAgingPolicy, bool) {
 			return toolResultAgingPolicy{
 				KeepRecentSteps: researchReaderAgedKeepSteps, BatchSteps: researchReaderAgedBatchSteps,
 				MinBytes: agedResultMinBytes, Rehydratable: true,
+				SkipCardOnlySteps: reference.Version >= researchReaderCardStepsVersion,
 			}, true
 		}
 		if reference.Version >= researchAgedResultsVersion {
@@ -110,7 +121,7 @@ func ageOldToolResults(units []ContextUnit, policy toolResultAgingPolicy) ([]Con
 	}
 	steps := make([]int, 0, len(units))
 	for index, unit := range units {
-		if unit.Kind == ContextUnitAgentStep && unitHasActionResults(unit) {
+		if unit.Kind == ContextUnitAgentStep && unitHasActionResults(unit) && !(policy.SkipCardOnlySteps && unitRecordsOnlyCards(unit)) {
 			steps = append(steps, index)
 		}
 	}
@@ -152,6 +163,19 @@ func ageOldToolResults(units []ContextUnit, policy toolResultAgingPolicy) ([]Con
 		out = append(out, cloned)
 	}
 	return out, stats
+}
+
+func unitRecordsOnlyCards(unit ContextUnit) bool {
+	calls := 0
+	for _, message := range unit.Messages {
+		for _, call := range message.ActionCalls {
+			if call.Name != recordClaimActionName {
+				return false
+			}
+			calls++
+		}
+	}
+	return calls > 0
 }
 
 func unitHasActionResults(unit ContextUnit) bool {

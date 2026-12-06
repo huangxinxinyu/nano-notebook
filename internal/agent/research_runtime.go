@@ -79,6 +79,9 @@ func (*ResearchRuntime) PrepareDecisionResponse(_ context.Context, execution Exe
 		// With no tools left a reader cannot record a card, so asking for
 		// one only loops until the retries run out.
 		toolsClosed := execution.ToolsClosed && isSubagentForcedFinalExecution(execution)
+		if decision.Final != nil && toolsClosed && len(prefix.Proposals) == 0 && isSubagentStarvedFinalExecution(execution) {
+			return models.ModelDecision{Final: &models.FinalDraft{Text: subagentStarvedFinal}}, nil
+		}
 		if decision.Final != nil && isResearchReaderTask(execution.SubagentTask) && !hasRecordedClaim(prefix) && !toolsClosed {
 			return models.ModelDecision{}, errors.New("reader subagent recorded no claim cards: listing cards in Final records nothing; call record_claim with a verbatim quote for each relevant fact before returning Final")
 		}
@@ -118,6 +121,19 @@ const subagentForcedFinalVersion = 52
 func isSubagentForcedFinalExecution(execution Execution) bool {
 	reference, err := agentcatalog.ParseReference(execution.AgentConfigID)
 	return err == nil && execution.ParentRunID != "" && reference.Identity == "research.executor" && reference.Version >= subagentForcedFinalVersion
+}
+
+// From executor v54 a subagent that reaches its forced Final without having
+// taken a single Action gets a runtime-written Final instead of the model's:
+// with no tools offered, models wrote a tool call as text and the root read
+// it as the subagent's result.
+const subagentStarvedFinalVersion = 54
+
+const subagentStarvedFinal = "This subagent started after the Research tree had spent its budget, so it took no action and its assigned task was not done. It recorded no claim cards."
+
+func isSubagentStarvedFinalExecution(execution Execution) bool {
+	reference, err := agentcatalog.ParseReference(execution.AgentConfigID)
+	return err == nil && execution.ParentRunID != "" && reference.Identity == "research.executor" && reference.Version >= subagentStarvedFinalVersion
 }
 
 // ReservedFinalFallback ends a subagent that cannot give a valid Final once

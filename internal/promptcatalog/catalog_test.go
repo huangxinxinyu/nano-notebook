@@ -29,7 +29,7 @@ func TestEmbeddedCatalogContainsEveryProductionPrompt(t *testing.T) {
 		"agent.studio-data-table":                     "studio_data_table_result.v1",
 		"source-processing.image-evidence-normalizer": "image_evidence_regions.v1",
 	}
-	const extraVersions = 46 // chat composer upgrades plus final deep Research planner/executor/reporter/compactor upgrades, alongside their @1s
+	const extraVersions = 47 // chat composer upgrades plus final deep Research planner/executor/reporter/compactor upgrades, alongside their @1s
 	if got := len(catalog.Versions()); got != len(want)+extraVersions {
 		t.Fatalf("versions=%d want=%d", got, len(want)+extraVersions)
 	}
@@ -352,6 +352,24 @@ func TestExecutorV20ResearchesFirstThenWritesTheReportOnce(t *testing.T) {
 	for _, removed := range []string{"Before drafting a section, read the section before it", "re-read the sections before and after it"} {
 		if strings.Contains(prompt.Content, removed) {
 			t.Fatalf("executor v20 still contains %q", removed)
+		}
+	}
+}
+
+func TestExecutorV21ReadsPrimarySourcesInFullText(t *testing.T) {
+	prompt, ok := MustLoadEmbedded().Resolve("agent.deep-research-executor", 21)
+	previous, previousOK := MustLoadEmbedded().Resolve("agent.deep-research-executor", 20)
+	if !ok || !previousOK || prompt.Contract != previous.Contract {
+		t.Fatalf("executor v21=%+v ok=%v", prompt, ok)
+	}
+	for _, required := range []string{"read in full text", "HTML and PDF are equally good", "find an open full-text copy", "PubMed Central", "exist only as PDF", "not more important for being a PDF"} {
+		if !strings.Contains(prompt.Content, required) {
+			t.Fatalf("executor v21 is missing %q", required)
+		}
+	}
+	for _, removed := range []string{"Use `read_url` for substantive public HTML.", "only for a primary paper likely to support a planned claim"} {
+		if strings.Contains(prompt.Content, removed) {
+			t.Fatalf("executor v21 still contains %q", removed)
 		}
 	}
 }
