@@ -65,11 +65,24 @@ func (a *HTTPAdapter) Render(ctx context.Context, request Request, input []byte)
 	httpRequest.Header.Set("X-Nano-Max-Output-Bytes", strconv.FormatInt(request.MaxOutputBytes, 10))
 	response, err := a.client.Do(httpRequest)
 	if err != nil {
-		return Result{}, err
+		if ctx.Err() != nil {
+			// The caller gave up (lease lost, shutdown); not the renderer's fault.
+			return Result{}, err
+		}
+		// Connection refused, reset or the client timeout: the document was
+		// never judged, so the render can be retried.
+		return Result{}, fmt.Errorf("%w: %v", ErrRendererUnavailable, err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK || !strings.HasPrefix(response.Header.Get("Content-Type"), "application/zip") {
-		return Result{}, fmt.Errorf("document renderer returned status %d", response.StatusCode)
+		// The renderer answers errors with a short reason ("renderer busy",
+		// "render failed"); keep it, since the status alone conflates them.
+		reason, _ := io.ReadAll(io.LimitReader(response.Body, 256))
+		err := fmt.Errorf("document renderer returned status %d: %s", response.StatusCode, strings.TrimSpace(string(reason)))
+		if response.StatusCode == http.StatusServiceUnavailable {
+			err = fmt.Errorf("%w: %v", ErrRendererUnavailable, err)
+		}
+		return Result{}, err
 	}
 	archiveLimit := request.MaxOutputBytes + 1<<20
 	encoded, err := io.ReadAll(io.LimitReader(response.Body, archiveLimit+1))
@@ -81,7 +94,7 @@ func (a *HTTPAdapter) Render(ctx context.Context, request Request, input []byte)
 
 func decodeArchive(request Request, encoded []byte) (Result, error) {
 	archive, err := zip.NewReader(bytes.NewReader(encoded), int64(len(encoded)))
-	if err != nil || len(archive.File) < 2 || len(archive.File) > request.MaxPages+1 {
+	if err != nil || len(archive.File) < 2 || len(archive.File) > request.MaxPages+2 {
 		return Result{}, ErrManifestInvalid
 	}
 	files := make(map[string]*zip.File, len(archive.File))
@@ -131,6 +144,19 @@ func decodeArchive(request Request, encoded []byte) (Result, error) {
 		}
 		result.Assets = append(result.Assets, Asset{Page: page, Payload: payload})
 		delete(files, page.Filename)
+	}
+	if document := manifest.UnencryptedPDF; document != nil {
+		file := files[document.Filename]
+		if file == nil || file.UncompressedSize64 != uint64(document.Bytes) {
+			return Result{}, ErrManifestInvalid
+		}
+		payload, err := readZipFile(file, document.Bytes)
+		digest := sha256.Sum256(payload)
+		if err != nil || hex.EncodeToString(digest[:]) != document.SHA256 {
+			return Result{}, ErrManifestInvalid
+		}
+		result.UnencryptedPDF = payload
+		delete(files, document.Filename)
 	}
 	delete(files, "manifest.json")
 	if len(files) != 0 {

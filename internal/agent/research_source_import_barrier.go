@@ -3,7 +3,10 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -268,6 +271,24 @@ func WakeResearchSourceImportWaitersInTx(ctx context.Context, tx pgx.Tx, sourceI
 	if tx == nil || strings.TrimSpace(sourceID) == "" {
 		return errors.New("Research Source waiter wake is incomplete")
 	}
+	// An Attempt parked on this one Source (waitForResearchSourceImport) is
+	// queued until its deadline; make it runnable now. A wait whose action
+	// already has a result is stale and must not wake its Run.
+	if _, err := tx.Exec(ctx, `
+		with woken as (
+			update agent_jobs job set available_at=now(),updated_at=now()
+			from agent_source_import_waits wait
+			join agent_runs run on run.id=wait.run_id
+			where wait.source_id=$1 and wait.deadline_at>now() and job.run_id=wait.run_id and run.status='queued' and job.status='queued'
+				and job.available_at>now()
+				and not exists(select 1 from agent_run_checkpoints checkpoint where checkpoint.run_id=wait.run_id
+					and checkpoint.action_id=wait.action_id and checkpoint.kind='action_result')
+			returning job.id
+		)
+		select pg_notify('nano_agent_jobs',id) from woken
+	`, sourceID); err != nil {
+		return err
+	}
 	rows, err := tx.Query(ctx, `select distinct run.id from research_source_imports imported
 		join agent_runs run on run.id=imported.run_id or run.id=nano_research_root_run(imported.run_id)
 		where imported.source_id=$1 order by run.id`, sourceID)
@@ -340,4 +361,221 @@ func WakeResearchSourceImportWaitersInTx(ctx context.Context, tx pgx.Tx, sourceI
 		}
 	}
 	return nil
+}
+
+// ResearchSourceImportWait is how long a Research Attempt waits for Source
+// imports it depends on. Ready Sources took p50 71 s and at most 282 s on the
+// DeepResearch Bench runs of 2026-12; a healthy import finishes inside it,
+// and running past it is reported, not skipped.
+const ResearchSourceImportWait = 300 * time.Second
+
+// researchSourceImportWaitVersion is the first research.executor whose
+// Source actions and first report section wait for imports.
+const researchSourceImportWaitVersion = 53
+
+// researchSectionsWaitKey keys the root's one Run-wide wait before it writes
+// report sections, so later writes do not wait again.
+const researchSectionsWaitKey = "research_sections_import_wait"
+
+type researchSourceImportWaitOutcome struct {
+	// Imported is false when no Run in this tree imported the Source; the
+	// action then behaves as before.
+	Imported bool
+	// Failed and ErrorCode report a terminal failure of the one Source.
+	Failed    bool
+	ErrorCode string
+	// StillProcessing lists Sources still importing when the wait ran out.
+	StillProcessing []string
+}
+
+// waitForResearchSourceImports parks the current Attempt while Sources this
+// Research tree imported are not terminal: sourceID alone, or every import of
+// the tree when sourceID is empty. The Attempt resumes when one of them
+// becomes Ready or Failed (WakeResearchSourceImportWaitersInTx) or when the
+// wait under waitKey passes ResearchSourceImportWait, and the action reruns
+// and rechecks. Parking returns ErrLeaseLost, as wait_agent does: no result is
+// checkpointed. Parallel siblings in the decision lose their uncommitted
+// results and rerun too, which every parallel Research tool allows
+// (CrashReplaySafe).
+func waitForResearchSourceImports(ctx context.Context, pool *pgxpool.Pool, request ActionRequest, waitKey, sourceID string) (researchSourceImportWaitOutcome, error) {
+	if pool == nil || request.Definition.Identity != "research.executor" || request.Definition.Version < researchSourceImportWaitVersion ||
+		strings.TrimSpace(request.Attempt.RunID) == "" || strings.TrimSpace(waitKey) == "" {
+		return researchSourceImportWaitOutcome{}, nil
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return researchSourceImportWaitOutcome{}, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `set local role nano_worker`); err != nil {
+		return researchSourceImportWaitOutcome{}, err
+	}
+	if sourceID == "" {
+		// Only the root waits for the whole tree; a scout's notes do not.
+		var root bool
+		if err := tx.QueryRow(ctx, `select nano_research_root_run($1)=$1`, request.Attempt.RunID).Scan(&root); err != nil {
+			return researchSourceImportWaitOutcome{}, err
+		}
+		if !root {
+			return researchSourceImportWaitOutcome{}, tx.Commit(ctx)
+		}
+	}
+	// Lock the Sources and jobs as Source workers do before terminalizing
+	// them, so none can finish between this check and the wait rows becoming
+	// visible to WakeResearchSourceImportWaitersInTx.
+	rows, err := tx.Query(ctx, `
+		select imported.source_id,source.state,job.status,coalesce(job.last_error_code,'')
+		from research_source_imports imported
+		join source_sources source on source.id=imported.source_id
+		join source_processing_jobs job on job.id=imported.processing_job_id
+		where nano_research_root_run(imported.run_id)=nano_research_root_run($1) and ($2='' or imported.source_id=$2)
+		order by imported.source_id,job.id
+		for update of source,job
+	`, request.Attempt.RunID, sourceID)
+	if err != nil {
+		return researchSourceImportWaitOutcome{}, err
+	}
+	outcome := researchSourceImportWaitOutcome{}
+	pending := make([]string, 0)
+	seen := make(map[string]bool)
+	for rows.Next() {
+		var id, sourceState, jobStatus, errorCode string
+		if err := rows.Scan(&id, &sourceState, &jobStatus, &errorCode); err != nil {
+			rows.Close()
+			return researchSourceImportWaitOutcome{}, err
+		}
+		outcome.Imported = true
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		if !researchSourceImportTerminal(sourceState, jobStatus) {
+			pending = append(pending, id)
+		} else if sourceID != "" && sourceState == "failed" {
+			outcome.Failed, outcome.ErrorCode = true, errorCode
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return researchSourceImportWaitOutcome{}, err
+	}
+	if len(pending) == 0 {
+		return outcome, tx.Commit(ctx)
+	}
+	// Every Source under one wait key shares the first deadline set for it.
+	if _, err := tx.Exec(ctx, `
+		insert into agent_source_import_waits(run_id,action_id,source_id,deadline_at)
+		select $1,$2,pending.source_id,coalesce(
+			(select min(deadline_at) from agent_source_import_waits where run_id=$1 and action_id=$2),
+			now()+$4*interval '1 millisecond')
+		from unnest($3::text[]) pending(source_id)
+		on conflict(run_id,action_id,source_id) do nothing
+	`, request.Attempt.RunID, waitKey, pending, ResearchSourceImportWait.Milliseconds()); err != nil {
+		return researchSourceImportWaitOutcome{}, err
+	}
+	var expired bool
+	var deadline time.Time
+	if err := tx.QueryRow(ctx, `select min(deadline_at)<=now(),min(deadline_at) from agent_source_import_waits where run_id=$1 and action_id=$2`,
+		request.Attempt.RunID, waitKey).Scan(&expired, &deadline); err != nil {
+		return researchSourceImportWaitOutcome{}, err
+	}
+	if expired {
+		outcome.StillProcessing = pending
+		slog.Warn("Research Source imports outlasted the wait", "run_id", request.Attempt.RunID, "wait_key", waitKey,
+			"wait", ResearchSourceImportWait, "source_ids", pending)
+		return outcome, tx.Commit(ctx)
+	}
+	if err := lockCheckpointAuthority(ctx, tx, request.Attempt); err != nil {
+		return researchSourceImportWaitOutcome{}, err
+	}
+	traceCtx := ctx
+	if _, ok := TraceScopeFromContext(ctx); !ok {
+		scope, err := NewTraceScope(DiscardTraceSink{})
+		if err != nil {
+			return researchSourceImportWaitOutcome{}, err
+		}
+		traceCtx = ContextWithTraceScope(ctx, scope)
+		defer scope.Rollback()
+	}
+	if _, err := tx.Exec(ctx, `update agent_runs set status='queued',updated_at=now() where id=$1 and status='running'`, request.Attempt.RunID); err != nil {
+		return researchSourceImportWaitOutcome{}, err
+	}
+	tag, err := tx.Exec(ctx, `
+		update agent_jobs
+		set status='queued',available_at=$5,lease_token=null,lease_expires_at=null,updated_at=now()
+		where id=$1 and run_id=$2 and status='running' and lease_token=$3::uuid and attempt_no=$4
+	`, request.Attempt.JobID, request.Attempt.RunID, request.Attempt.LeaseToken, request.Attempt.AttemptNo, deadline)
+	if err != nil {
+		return researchSourceImportWaitOutcome{}, err
+	}
+	if tag.RowsAffected() != 1 {
+		return researchSourceImportWaitOutcome{}, ErrLeaseLost
+	}
+	if err := RecordAttemptWaitingInTx(traceCtx, tx, request.Attempt.RunID, request.Attempt.JobID, request.Attempt.AttemptNo); err != nil {
+		return researchSourceImportWaitOutcome{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return researchSourceImportWaitOutcome{}, err
+	}
+	if scope, ok := TraceScopeFromContext(ctx); ok {
+		_ = scope.PublishAfterCommit(ctx)
+	}
+	return researchSourceImportWaitOutcome{}, ErrLeaseLost
+}
+
+// researchSourceImportResult answers an action whose one Source import failed
+// or outlasted the wait, naming the real state instead of a generic refusal.
+func researchSourceImportResult(outcome researchSourceImportWaitOutcome) (ActionResult, bool) {
+	switch {
+	case outcome.Failed:
+		code := outcome.ErrorCode
+		if code == "" {
+			code = "unknown"
+		}
+		return ActionResult{Status: ActionDomainError, Error: &ActionError{
+			Kind: "domain", Code: "source_import_failed",
+			Message:    fmt.Sprintf("This Source's import failed (%s); it will never become searchable.", code),
+			Suggestion: "Do not retry this Source. Use other Sources, or read an HTML version of the same document with read_url if one exists.",
+		}}, true
+	case len(outcome.StillProcessing) > 0:
+		return ActionResult{Status: ActionDomainError, Error: &ActionError{
+			Kind: "domain", Code: "source_import_still_processing",
+			Message:    fmt.Sprintf("This Source was still being processed after waiting %s, longer than a healthy import takes.", ResearchSourceImportWait),
+			Suggestion: "Do not poll it. Continue with other Sources, and name the gap if this Source matters to the report.",
+		}}, true
+	}
+	return ActionResult{}, false
+}
+
+// researchSourceImportWaiter is implemented by Source action backends that
+// can wait for a Source the Research tree is still importing.
+type researchSourceImportWaiter interface {
+	waitForResearchSourceImport(context.Context, ActionRequest, string) (ActionResult, bool, error)
+}
+
+// awaitResearchSourceImport waits for sourceID when backend can, and returns
+// the action's answer when the import failed or outlasted the wait.
+func awaitResearchSourceImport(ctx context.Context, backend any, request ActionRequest, sourceID string) (ActionResult, bool, error) {
+	waiter, ok := backend.(researchSourceImportWaiter)
+	if !ok || strings.TrimSpace(sourceID) == "" {
+		return ActionResult{}, false, nil
+	}
+	return waiter.waitForResearchSourceImport(ctx, request, sourceID)
+}
+
+func waitForOneResearchSourceImport(ctx context.Context, pool *pgxpool.Pool, request ActionRequest, sourceID string) (ActionResult, bool, error) {
+	outcome, err := waitForResearchSourceImports(ctx, pool, request, request.ActionID, sourceID)
+	if err != nil {
+		return ActionResult{}, false, err
+	}
+	result, answered := researchSourceImportResult(outcome)
+	return result, answered, nil
+}
+
+func (s *SourceInspectionService) waitForResearchSourceImport(ctx context.Context, request ActionRequest, sourceID string) (ActionResult, bool, error) {
+	return waitForOneResearchSourceImport(ctx, s.pool, request, sourceID)
+}
+
+func (s *EvidenceSearchService) waitForResearchSourceImport(ctx context.Context, request ActionRequest, sourceID string) (ActionResult, bool, error) {
+	return waitForOneResearchSourceImport(ctx, s.pool, request, sourceID)
 }

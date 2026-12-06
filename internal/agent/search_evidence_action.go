@@ -88,6 +88,9 @@ func (a searchEvidenceAction) Execute(ctx context.Context, request ActionRequest
 	if a.backend == nil || request.Attempt.RunID == "" {
 		return ActionResult{}, ErrSearchEvidenceUnavailable
 	}
+	if result, answered, err := awaitResearchSourceImport(ctx, a.backend, request, input.SourceID); err != nil || answered {
+		return result, err
+	}
 	result, err := a.backend.SearchEvidenceScoped(ctx, request.Attempt, EvidenceSearchRequest{
 		Query: input.Query, Purpose: input.Purpose, SourceID: input.SourceID, EntryID: input.EntryID,
 	})

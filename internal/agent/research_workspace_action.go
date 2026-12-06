@@ -144,6 +144,9 @@ func researchWorkspaceSnapshotFromPrefix(prefix CheckpointPrefix) researchWorksp
 
 type writeResearchFileAction struct {
 	store objectstore.Store
+	// pool lets the root's first report section wait for the tree's Source
+	// imports; nil skips the wait.
+	pool *pgxpool.Pool
 }
 
 type writeResearchFileInput struct {
@@ -151,8 +154,8 @@ type writeResearchFileInput struct {
 	Content string `json:"content"`
 }
 
-func newWriteResearchFileAction(store objectstore.Store) Action {
-	return &writeResearchFileAction{store: store}
+func newWriteResearchFileAction(store objectstore.Store, pool *pgxpool.Pool) Action {
+	return &writeResearchFileAction{store: store, pool: pool}
 }
 
 func (*writeResearchFileAction) CrashReplaySafe() bool { return true }
@@ -184,6 +187,15 @@ func (a *writeResearchFileAction) Execute(ctx context.Context, request ActionReq
 	}
 	if a == nil || a.store == nil {
 		return ActionResult{Status: ActionDomainError, ErrorCode: "research_workspace_unavailable"}, nil
+	}
+	if strings.HasPrefix(input.Path, "sections/") {
+		// The root drafts from what its imports yield, so its sections wait
+		// once per Run for imports still processing. Running past the wait
+		// is logged; the Pending Source Imports notice shows the model which
+		// Sources are still missing.
+		if _, err := waitForResearchSourceImports(ctx, a.pool, request, researchSectionsWaitKey, ""); err != nil {
+			return ActionResult{}, err
+		}
 	}
 	file, err := putResearchWorkspaceObject(ctx, a.store, request.Attempt.RunID, request.ActionID, input.Path, []byte(input.Content), false)
 	if err != nil {
@@ -783,7 +795,7 @@ func NewResearchWorkspaceActions(pool *pgxpool.Pool, store objectstore.Store) ([
 	}
 	index := postgresResearchWorkspaceIndex{pool: pool}
 	return []Action{
-		newWriteResearchFileAction(store),
+		newWriteResearchFileAction(store, pool),
 		newEditResearchFileAction(store, index),
 		newReadResearchFileAction(store, index, postgresResearchClaimBackend{pool: pool}),
 		newListResearchFilesAction(index),

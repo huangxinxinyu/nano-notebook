@@ -500,6 +500,14 @@ create index if not exists source_processing_jobs_claim_idx
 	on source_processing_jobs(available_at, created_at, id)
 	where status = 'queued';
 
+-- The underlying error behind last_error_code, prefixed with the processing
+-- stage that raised it. A retryable error is kept too, so a job that ends in
+-- retry_exhausted still says why its attempts failed.
+alter table source_processing_jobs add column if not exists last_error_detail text;
+alter table source_processing_jobs drop constraint if exists source_processing_jobs_error_detail_check;
+alter table source_processing_jobs add constraint source_processing_jobs_error_detail_check
+	check (last_error_detail is null or char_length(last_error_detail) <= 2000);
+
 create table if not exists source_purge_jobs (
 	id text primary key,
 	source_id text not null,
@@ -3777,4 +3785,21 @@ create policy agent_jobs_worker on agent_jobs
 	for all to nano_worker
 	using (true)
 	with check (true);
+
+-- A Research Attempt parked on Source imports its tree is still processing:
+-- one row per awaited Source, keyed by the action (or a Run-wide wait key).
+-- A Source becoming terminal before deadline_at makes the queued job
+-- runnable at once; the action then rechecks.
+create table if not exists agent_source_import_waits (
+	run_id text not null references agent_runs(id) on delete cascade,
+	action_id text not null,
+	source_id text not null,
+	deadline_at timestamptz not null,
+	primary key(run_id,action_id,source_id)
+);
+create index if not exists agent_source_import_waits_source_idx on agent_source_import_waits(source_id);
+alter table agent_source_import_waits enable row level security;
+grant select,insert,delete on agent_source_import_waits to nano_worker;
+drop policy if exists agent_source_import_waits_worker on agent_source_import_waits;
+create policy agent_source_import_waits_worker on agent_source_import_waits for all to nano_worker using (true) with check (true);
 ` + runtimeSubagentSQL + researchPlanningSQL

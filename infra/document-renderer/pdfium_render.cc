@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -10,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "fpdf_save.h"
 #include "fpdfview.h"
 
 namespace {
@@ -129,43 +131,117 @@ bool WritePNG(const std::string& path, FPDF_BITMAP bitmap, int width, int height
   return file.good();
 }
 
+// LoadFailureReason names FPDF_GetLastError after FPDF_LoadDocument fails.
+// PDFium opens encrypted documents whose user password is empty (owner-password
+// only, any handler revision including AES-256), so "password required" means
+// the document really cannot be opened without a secret.
+const char* LoadFailureReason(unsigned long error) {
+  switch (error) {
+    case FPDF_ERR_FILE:
+      return "file not found or unreadable";
+    case FPDF_ERR_FORMAT:
+      return "not a PDF or corrupted";
+    case FPDF_ERR_PASSWORD:
+      return "password required";
+    case FPDF_ERR_SECURITY:
+      return "unsupported security handler";
+    case FPDF_ERR_PAGE:
+      return "page not found or content error";
+    default:
+      return "unknown error";
+  }
+}
+
+// FileWriter streams FPDF_SaveAsCopy output into a file.
+struct FileWriter : FPDF_FILEWRITE {
+  std::ofstream* output;
+};
+
+int WriteBlock(FPDF_FILEWRITE* writer, const void* data, unsigned long size) {
+  auto* file = static_cast<FileWriter*>(writer)->output;
+  file->write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
+  return file->good() ? 1 : 0;
+}
+
+// WriteUnencryptedCopy saves the document without its security handler, so
+// text extraction can read an owner-password-only PDF (AES-256 included) that
+// the Go parser cannot decrypt. A failure only costs that copy.
+bool WriteUnencryptedCopy(FPDF_DOCUMENT document, const std::string& path) {
+  std::ofstream file(path, std::ios::binary | std::ios::trunc);
+  FileWriter writer;
+  writer.version = 1;
+  writer.WriteBlock = WriteBlock;
+  writer.output = &file;
+  const bool saved = FPDF_SaveAsCopy(document, &writer, FPDF_REMOVE_SECURITY) && file.good();
+  file.close();
+  if (!saved) std::remove(path.c_str());
+  return saved;
+}
+
 }  // namespace
 
+// Exit codes: 2 usage, 3 document cannot be opened or has no pages, 4 page
+// size or bitmap invalid, 5 PNG write failed, 6 more pages than --max-pages.
+// The Go Engine reads 3 and 6 as judgments about the document.
 int main(int argc, char** argv) {
-  if (argc != 5 || std::string(argv[1]) != "--png") {
-    std::cerr << "usage: pdfium_render --png --scale=N --max-pixels=N input.pdf\n";
+  if (argc != 6 || std::string(argv[1]) != "--png") {
+    std::cerr << "usage: pdfium_render --png --scale=N --max-pixels=N --max-pages=N input.pdf\n";
     return 2;
   }
   const std::string scale_arg = argv[2];
   const std::string pixels_arg = argv[3];
-  if (scale_arg.rfind("--scale=", 0) != 0 || pixels_arg.rfind("--max-pixels=", 0) != 0) return 2;
+  const std::string pages_arg = argv[4];
+  const char* input = argv[5];
+  if (scale_arg.rfind("--scale=", 0) != 0 || pixels_arg.rfind("--max-pixels=", 0) != 0 || pages_arg.rfind("--max-pages=", 0) != 0) return 2;
   double scale = 0;
   int64_t max_pixels = 0;
-  if (!ParsePositiveDouble(scale_arg.substr(8), &scale) || !ParsePositiveInt64(pixels_arg.substr(13), &max_pixels)) return 2;
+  int64_t max_pages = 0;
+  if (!ParsePositiveDouble(scale_arg.substr(8), &scale) || !ParsePositiveInt64(pixels_arg.substr(13), &max_pixels) ||
+      !ParsePositiveInt64(pages_arg.substr(12), &max_pages)) return 2;
 
   PdfiumLibrary library;
-  Document document(argv[4]);
+  Document document(input);
   if (document.get() == nullptr) {
-    std::cerr << "PDFium rejected the document, error=" << FPDF_GetLastError() << "\n";
+    const unsigned long error = FPDF_GetLastError();
+    std::cerr << "PDFium cannot open the document: " << LoadFailureReason(error) << " (error " << error << ")\n";
     return 3;
   }
+  // Count before rasterizing, so an over-budget document costs one parse and
+  // no bitmaps.
   const int pages = FPDF_GetPageCount(document.get());
-  if (pages < 1) return 3;
+  if (pages < 1) {
+    std::cerr << "PDF has no pages\n";
+    return 3;
+  }
+  if (pages > max_pages) {
+    std::cerr << "PDF has " << pages << " pages, limit " << max_pages << "\n";
+    return 6;
+  }
+  if (FPDF_GetSecurityHandlerRevision(document.get()) != -1 &&
+      !WriteUnencryptedCopy(document.get(), std::string(input) + ".unencrypted.pdf")) {
+    std::cerr << "PDFium could not save an unencrypted copy\n";
+  }
   for (int index = 0; index < pages; ++index) {
     Page page(document.get(), index);
-    if (page.get() == nullptr) return 3;
+    if (page.get() == nullptr) {
+      std::cerr << "PDFium cannot load page " << index + 1 << "\n";
+      return 3;
+    }
     const double scaled_width = std::ceil(static_cast<double>(FPDF_GetPageWidthF(page.get())) * scale);
     const double scaled_height = std::ceil(static_cast<double>(FPDF_GetPageHeightF(page.get())) * scale);
     if (!std::isfinite(scaled_width) || !std::isfinite(scaled_height) || scaled_width < 1 || scaled_height < 1 ||
         scaled_width > std::numeric_limits<int>::max() || scaled_height > std::numeric_limits<int>::max()) return 4;
     const int width = static_cast<int>(scaled_width);
     const int height = static_cast<int>(scaled_height);
-    if (static_cast<int64_t>(width) > max_pixels / static_cast<int64_t>(height)) return 4;
+    if (static_cast<int64_t>(width) > max_pixels / static_cast<int64_t>(height)) {
+      std::cerr << "page " << index + 1 << " is " << width << "x" << height << " pixels, limit " << max_pixels << "\n";
+      return 4;
+    }
     Bitmap bitmap(width, height);
     if (bitmap.get() == nullptr) return 4;
     FPDFBitmap_FillRect(bitmap.get(), 0, 0, width, height, 0xFFFFFFFF);
     FPDF_RenderPageBitmap(bitmap.get(), page.get(), 0, 0, width, height, 0, FPDF_ANNOT);
-    const std::string output = std::string(argv[4]) + "." + std::to_string(index) + ".png";
+    const std::string output = std::string(input) + "." + std::to_string(index) + ".png";
     if (!WritePNG(output, bitmap.get(), width, height)) return 5;
   }
   return 0;

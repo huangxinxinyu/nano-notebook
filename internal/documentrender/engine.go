@@ -16,8 +16,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	pdfreader "github.com/ledongthuc/pdf"
 )
 
 type CommandRunner interface {
@@ -83,28 +81,56 @@ func (e *Engine) Render(ctx context.Context, request Request, payload []byte) (R
 		if err := e.config.Runner.Run(renderContext, directory, e.config.LibreOfficeBinary,
 			"--headless", "--nologo", "--nodefault", "--nolockcheck", "--nofirststartwizard",
 			"-env:UserInstallation="+profileURL, "--convert-to", "pdf", "--outdir", directory, inputPath); err != nil {
-			return Result{}, errors.New("PPTX conversion failed")
+			return Result{}, fmt.Errorf("PPTX conversion failed: %v", err)
 		}
 		pdfPath = filepath.Join(directory, "input.pdf")
 		if err := validateRegularFile(pdfPath, e.config.MaxConvertedPDFBytes); err != nil {
 			return Result{}, errors.New("PPTX conversion output is invalid")
 		}
 	}
-	pageCount, err := boundedPDFPageCount(pdfPath, e.config.MaxConvertedPDFBytes)
-	if err != nil || pageCount < 1 || pageCount > request.MaxPages {
-		return Result{}, ErrRequestInvalid
+	if err := validateRegularFile(pdfPath, e.config.MaxConvertedPDFBytes); err != nil {
+		return Result{}, fmt.Errorf("%w: PDF is empty or larger than %d bytes", ErrRequestInvalid, e.config.MaxConvertedPDFBytes)
 	}
+	// PDFium opens and counts the document itself and refuses one over
+	// --max-pages before rasterizing a page. It also opens encrypted PDFs
+	// whose user password is empty (AES-256 included), which Go PDF parsers
+	// reject.
 	scale := strconv.FormatFloat(float64(request.DPI)/72, 'f', -1, 64)
 	maxPixels := strconv.FormatInt(request.MaxPixelsPerPage, 10)
-	if err := e.config.Runner.Run(renderContext, directory, e.config.PDFiumBinary, "--png", "--scale="+scale, "--max-pixels="+maxPixels, pdfPath); err != nil {
-		return Result{}, errors.New("PDF rasterization failed")
+	maxPages := strconv.Itoa(request.MaxPages)
+	if err := e.config.Runner.Run(renderContext, directory, e.config.PDFiumBinary,
+		"--png", "--scale="+scale, "--max-pixels="+maxPixels, "--max-pages="+maxPages, pdfPath); err != nil {
+		return Result{}, pdfiumFailure(renderContext, err)
 	}
-	return e.collect(request, pdfPath, pageCount)
+	return e.collect(request, pdfPath)
 }
 
-func (e *Engine) collect(request Request, pdfPath string, pageCount int) (Result, error) {
+// PDFium CLI exit codes that judge the document (infra/document-renderer/pdfium_render.cc).
+const (
+	pdfiumExitUnreadable   = 3
+	pdfiumExitTooManyPages = 6
+)
+
+// pdfiumFailure keeps PDFium's own reason, and marks an unreadable or
+// over-budget document as an invalid request rather than a renderer fault.
+func pdfiumFailure(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("PDF rasterization stopped: %v", context.Cause(ctx))
+	}
+	var exit interface{ ExitCode() int }
+	if errors.As(err, &exit) {
+		switch exit.ExitCode() {
+		case pdfiumExitUnreadable, pdfiumExitTooManyPages:
+			return fmt.Errorf("%w: %v", ErrRequestInvalid, err)
+		}
+	}
+	return fmt.Errorf("PDF rasterization failed: %v", err)
+}
+
+func (e *Engine) collect(request Request, pdfPath string) (Result, error) {
 	matches, err := filepath.Glob(pdfPath + ".*.png")
-	if err != nil || len(matches) != pageCount {
+	pageCount := len(matches)
+	if err != nil || pageCount < 1 || pageCount > request.MaxPages {
 		return Result{}, ErrManifestInvalid
 	}
 	manifest := Manifest{
@@ -142,31 +168,23 @@ func (e *Engine) collect(request Request, pdfPath string, pageCount int) (Result
 		manifest.Pages = append(manifest.Pages, page)
 		result.Assets = append(result.Assets, Asset{Page: page, Payload: payload})
 	}
+	// PDFium leaves an unencrypted copy beside an encrypted input. Without it
+	// the Source still renders; only text extraction may fail, with its cause.
+	unencryptedPath := pdfPath + ".unencrypted.pdf"
+	if request.Format == FormatPDF && validateRegularFile(unencryptedPath, request.MaxOutputBytes) == nil {
+		payload, err := readRegularFile(unencryptedPath, request.MaxOutputBytes)
+		if err != nil {
+			return Result{}, ErrManifestInvalid
+		}
+		digest := sha256.Sum256(payload)
+		manifest.UnencryptedPDF = &Document{Bytes: int64(len(payload)), SHA256: hex.EncodeToString(digest[:]), Filename: UnencryptedPDFFilename}
+		result.UnencryptedPDF = payload
+	}
 	result.Manifest = manifest
 	if err := Validate(request, manifest); err != nil {
 		return Result{}, err
 	}
 	return result, nil
-}
-
-func boundedPDFPageCount(path string, limit int64) (count int, err error) {
-	if err := validateRegularFile(path, limit); err != nil {
-		return 0, err
-	}
-	payload, err := readRegularFile(path, limit)
-	if err != nil {
-		return 0, err
-	}
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			count, err = 0, errors.New("PDF parser failed")
-		}
-	}()
-	reader, err := pdfreader.NewReader(bytes.NewReader(payload), int64(len(payload)))
-	if err != nil {
-		return 0, err
-	}
-	return reader.NumPage(), nil
 }
 
 func validateRegularFile(path string, limit int64) error {
@@ -195,13 +213,33 @@ type OSCommandRunner struct{}
 func (OSCommandRunner) Run(ctx context.Context, directory, name string, args ...string) error {
 	command := exec.CommandContext(ctx, name, args...)
 	command.Dir = directory
-	output := &boundedCommandOutput{remaining: 64 << 10}
+	output := &boundedCommandOutput{remaining: 4 << 10}
 	command.Stdout = output
 	command.Stderr = output
-	return command.Run()
+	if err := command.Run(); err != nil {
+		return &commandError{err: err, output: strings.TrimSpace(output.buffer.String())}
+	}
+	return nil
 }
 
+// commandError keeps the start of a failed command's output, where the
+// helpers print their reason; Unwrap exposes *exec.ExitError and its code.
+type commandError struct {
+	err    error
+	output string
+}
+
+func (e *commandError) Error() string {
+	if e.output == "" {
+		return e.err.Error()
+	}
+	return e.err.Error() + ": " + e.output
+}
+
+func (e *commandError) Unwrap() error { return e.err }
+
 type boundedCommandOutput struct {
+	buffer    bytes.Buffer
 	remaining int
 }
 
@@ -211,5 +249,6 @@ func (w *boundedCommandOutput) Write(payload []byte) (int, error) {
 		payload = payload[:w.remaining]
 	}
 	w.remaining -= len(payload)
+	w.buffer.Write(payload)
 	return written, nil
 }

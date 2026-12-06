@@ -222,7 +222,7 @@ func (q *Queue) Renew(ctx context.Context, jobID, leaseToken string) (time.Time,
 }
 
 func (q *Queue) Complete(ctx context.Context, jobID, leaseToken string) error {
-	return q.finish(ctx, jobID, leaseToken, true, "")
+	return q.finish(ctx, jobID, leaseToken, true, "", "")
 }
 
 // HoldForReview records a successful automated terminal outcome while leaving
@@ -388,14 +388,62 @@ func (q *Queue) CompleteEvidence(ctx context.Context, jobID, leaseToken, revisio
 }
 
 func (q *Queue) Fail(ctx context.Context, jobID, leaseToken, errorCode string) error {
+	return q.FailWithDetail(ctx, jobID, leaseToken, errorCode, "")
+}
+
+// FailWithDetail fails the job with errorCode and stores detail, the
+// underlying error behind it, so a failure can be diagnosed from the row.
+func (q *Queue) FailWithDetail(ctx context.Context, jobID, leaseToken, errorCode, detail string) error {
 	errorCode = strings.TrimSpace(errorCode)
 	if !validErrorCode(errorCode) {
 		return errors.New("invalid Source processing error code")
 	}
-	return q.finish(ctx, jobID, leaseToken, false, errorCode)
+	return q.finish(ctx, jobID, leaseToken, false, errorCode, ErrorDetail(detail))
 }
 
-func (q *Queue) finish(ctx context.Context, jobID, leaseToken string, succeeded bool, errorCode string) error {
+// RecordAttemptError stores the error of an attempt that will be retried. The
+// job stays leased; if its attempts run out, retry_exhausted keeps this as the
+// reason.
+func (q *Queue) RecordAttemptError(ctx context.Context, jobID, leaseToken, detail string) error {
+	if q == nil || q.pool == nil {
+		return errors.New("invalid Source processing Queue")
+	}
+	detail = ErrorDetail(detail)
+	if detail == "" {
+		return nil
+	}
+	tx, err := q.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `set local role nano_worker`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		update source_processing_jobs
+		set last_error_detail=$3, updated_at=now()
+		where id=$1 and status='running' and lease_token=$2::uuid
+	`, jobID, leaseToken, detail); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// ErrorDetailMaxRunes bounds last_error_detail; the column check allows 2000.
+const ErrorDetailMaxRunes = 2000
+
+// ErrorDetail trims detail and cuts it to ErrorDetailMaxRunes runes.
+func ErrorDetail(detail string) string {
+	detail = strings.TrimSpace(strings.ToValidUTF8(detail, "\uFFFD"))
+	runes := []rune(detail)
+	if len(runes) > ErrorDetailMaxRunes {
+		detail = string(runes[:ErrorDetailMaxRunes-1]) + "…"
+	}
+	return detail
+}
+
+func (q *Queue) finish(ctx context.Context, jobID, leaseToken string, succeeded bool, errorCode, errorDetail string) error {
 	if q == nil || q.pool == nil {
 		return errors.New("invalid Source processing Queue")
 	}
@@ -437,6 +485,10 @@ func (q *Queue) finish(ctx context.Context, jobID, leaseToken string, succeeded 
 	nextSource := source.StateFailed
 	nextJob := "failed"
 	var persistedError any = errorCode
+	var persistedDetail any
+	if errorDetail != "" {
+		persistedDetail = errorDetail
+	}
 	if succeeded {
 		nextSource = source.StateReady
 		nextJob = "succeeded"
@@ -447,9 +499,10 @@ func (q *Queue) finish(ctx context.Context, jobID, leaseToken string, succeeded 
 	}
 	if _, err := tx.Exec(ctx, `
 		update source_processing_jobs
-		set status=$2, lease_token=null, lease_expires_at=null, last_error_code=$3, updated_at=now()
+		set status=$2, lease_token=null, lease_expires_at=null, last_error_code=$3,
+			last_error_detail=coalesce($4, last_error_detail), updated_at=now()
 		where id=$1
-	`, jobID, nextJob, persistedError); err != nil {
+	`, jobID, nextJob, persistedError, persistedDetail); err != nil {
 		return err
 	}
 	if err := agent.WakeResearchSourceImportWaitersInTx(ctx, tx, sourceID); err != nil {

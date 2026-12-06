@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"unicode/utf8"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/huangxinxinyu/nano-notebook/internal/sourcemap"
 	"github.com/huangxinxinyu/nano-notebook/internal/webreader"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -76,7 +78,8 @@ type queue interface {
 	Advance(context.Context, string, string, source.State, source.State) error
 	HoldForReview(context.Context, string, string) error
 	CompleteEvidence(context.Context, string, string, string) error
-	Fail(context.Context, string, string, string) error
+	FailWithDetail(context.Context, string, string, string, string) error
+	RecordAttemptError(context.Context, string, string, string) error
 }
 
 type publisher interface {
@@ -147,7 +150,18 @@ func (p *Processor) WithSourceMap(materializer sourceMapMaterializer) *Processor
 
 func (p *Processor) ProcessLease(ctx context.Context, lease sourcejobs.Lease) (resultErr error) {
 	trace := newSourceProcessingTrace(p.traceSink, lease, p.config)
-	defer func() { trace.finish(ctx, resultErr) }()
+	stage := "source.validating"
+	defer func() {
+		var pgErr *pgconn.PgError
+		if errors.As(resultErr, &pgErr) && strings.HasPrefix(pgErr.Code, "22") {
+			// SQLSTATE class 22 (data exception, e.g. an invalid byte
+			// sequence) rejects this Source's data on every attempt, so fail
+			// now instead of after three lease-expiry retries.
+			resultErr = p.failTraced(ctx, lease, trace, "extraction_invalid", stage, resultErr)
+		}
+		p.recordAttemptError(ctx, lease, stage, resultErr)
+		trace.finish(ctx, resultErr)
+	}()
 	if err := p.validate(lease); err != nil {
 		return err
 	}
@@ -158,17 +172,18 @@ func (p *Processor) ProcessLease(ctx context.Context, lease sourcejobs.Lease) (r
 	trace.setFormat(string(item.Format))
 	payload, err := p.objects.Get(ctx, item.OriginalObjectKey, p.config.MaxSourceBytes)
 	if errors.Is(err, objectstore.ErrObjectTooLarge) {
-		return p.failTraced(ctx, lease, trace, "processing_budget_exceeded")
+		return p.failTraced(ctx, lease, trace, "processing_budget_exceeded", stage+" original object", err)
 	}
 	if errors.Is(err, objectstore.ErrNotFound) {
-		return p.failTraced(ctx, lease, trace, "source_object_missing")
+		return p.failTraced(ctx, lease, trace, "source_object_missing", stage+" original object", err)
 	}
 	if err != nil {
 		return err
 	}
 	digest := sha256.Sum256(payload)
 	if int64(len(payload)) != item.ByteSize || hex.EncodeToString(digest[:]) != item.ContentSHA256 {
-		return p.failTraced(ctx, lease, trace, "source_integrity_mismatch")
+		return p.failTraced(ctx, lease, trace, "source_integrity_mismatch", stage+" original object",
+			fmt.Errorf("stored %d bytes sha256 %s, Source records %d bytes sha256 %s", len(payload), hex.EncodeToString(digest[:]), item.ByteSize, item.ContentSHA256))
 	}
 
 	if item.State == source.StateUploaded {
@@ -184,29 +199,49 @@ func (p *Processor) ProcessLease(ctx context.Context, lease sourcejobs.Lease) (r
 		item.State = source.StateNormalizing
 	}
 
-	trace.moveStage("source.normalizing")
+	stage = "source.normalizing"
+	trace.moveStage(stage)
 	rendered, viewerArtifacts, err := p.renderViewerArtifacts(ctx, item, payload)
+	if errors.Is(err, documentrender.ErrRendererUnavailable) {
+		// The renderer was overloaded or unreachable, so the document was
+		// never judged. Return without failing: the lease expires and the job
+		// is retried, and recordAttemptError keeps this cause in case the
+		// attempts run out (retry_exhausted).
+		return fmt.Errorf("render: %w", err)
+	}
 	if err != nil {
-		return p.failTraced(ctx, lease, trace, "extraction_invalid")
+		return p.failTraced(ctx, lease, trace, "extraction_invalid", stage+" render", err)
 	}
 	var artifact normalize.Artifact
 	if extractor, ok := p.extractor.(RenderedExtractor); ok && (item.Format == source.FormatPDF || item.Format == source.FormatPPTX) {
-		artifact, err = extractor.ExtractRendered(ctx, item, payload, p.config.ExtractionConfigID, rendered)
+		textPayload := payload
+		if item.Format == source.FormatPDF && len(rendered.UnencryptedPDF) > 0 {
+			// The renderer saved this encrypted PDF without its security
+			// handler; the Go parser cannot decrypt AES-256 itself. The
+			// original stays the Source's payload and identity.
+			textPayload = rendered.UnencryptedPDF
+		}
+		artifact, err = extractor.ExtractRendered(ctx, item, textPayload, p.config.ExtractionConfigID, rendered)
 	} else {
 		artifact, err = p.extractor.Extract(ctx, item, payload, p.config.ExtractionConfigID)
 	}
 	if errors.Is(err, normalize.ErrProcessingBudget) {
-		return p.failTraced(ctx, lease, trace, "processing_budget_exceeded")
+		return p.failTraced(ctx, lease, trace, "processing_budget_exceeded", stage+" extract", err)
 	}
-	if err != nil || normalize.Validate(artifact) != nil {
-		return p.failTraced(ctx, lease, trace, "extraction_invalid")
+	if err != nil {
+		return p.failTraced(ctx, lease, trace, "extraction_invalid", stage+" extract", err)
+	}
+	if err := normalize.Validate(artifact); err != nil {
+		return p.failTraced(ctx, lease, trace, "extraction_invalid", stage+" validate", err)
 	}
 	trace.setCoverage(artifact)
 	if artifact.Coverage.TotalRunes > p.config.MaxNormalizedRunes {
-		return p.failTraced(ctx, lease, trace, "processing_budget_exceeded")
+		return p.failTraced(ctx, lease, trace, "processing_budget_exceeded", stage+" validate",
+			fmt.Errorf("normalized text has %d runes, limit %d", artifact.Coverage.TotalRunes, p.config.MaxNormalizedRunes))
 	}
 	revisionID := stableRevisionID(item.ID, artifact.ExtractionConfigID)
-	trace.moveStage("source.segmenting")
+	stage = "source.segmenting"
+	trace.moveStage(stage)
 	if item.State == source.StateNormalizing {
 		if _, _, err := p.publisher.Publish(ctx, evidence.PublishCommand{
 			RevisionID: revisionID, JobID: lease.ID, LeaseToken: lease.LeaseToken, Artifact: artifact, ViewerArtifacts: viewerArtifacts,
@@ -230,7 +265,8 @@ func (p *Processor) ProcessLease(ctx context.Context, lease sourcejobs.Lease) (r
 		}
 		item.State = source.StateQualifying
 	}
-	trace.moveStage("source.qualifying")
+	stage = "source.qualifying"
+	trace.moveStage(stage)
 	if item.State == source.StateQualifying {
 		qualification, err := p.admission.Qualify(ctx, lease, item, revisionID, artifact)
 		if err != nil {
@@ -240,14 +276,15 @@ func (p *Processor) ProcessLease(ctx context.Context, lease sourcejobs.Lease) (r
 			return p.queue.HoldForReview(ctx, lease.ID, lease.LeaseToken)
 		}
 	}
-	trace.moveStage("source.indexing")
+	stage = "source.indexing"
+	trace.moveStage(stage)
 	if item.State == source.StateQualifying {
 		if err := p.projection.Build(ctx, command); err != nil {
 			if errors.Is(err, ErrRetrievalUnavailable) {
-				return p.failTraced(ctx, lease, trace, "retrieval_unavailable")
+				return p.failTraced(ctx, lease, trace, "retrieval_unavailable", stage, err)
 			}
 			if errors.Is(err, ErrProjectionInvalid) {
-				return p.failTraced(ctx, lease, trace, "projection_invalid")
+				return p.failTraced(ctx, lease, trace, "projection_invalid", stage, err)
 			}
 			return err
 		}
@@ -256,11 +293,12 @@ func (p *Processor) ProcessLease(ctx context.Context, lease sourcejobs.Lease) (r
 		}
 		item.State = source.StateIndexing
 	}
-	trace.moveStage("source.verifying")
+	stage = "source.verifying"
+	trace.moveStage(stage)
 	if item.State == source.StateIndexing {
 		if err := p.projection.Verify(ctx, command); err != nil {
 			if errors.Is(err, ErrProjectionInvalid) {
-				return p.failTraced(ctx, lease, trace, "projection_invalid")
+				return p.failTraced(ctx, lease, trace, "projection_invalid", stage, err)
 			}
 			return err
 		}
@@ -537,13 +575,35 @@ func (e *NativeExtractor) readViaWebReader(ctx context.Context, item source.Sour
 	return artifact, nil
 }
 
-func (p *Processor) fail(ctx context.Context, lease sourcejobs.Lease, code string) error {
-	return p.queue.Fail(ctx, lease.ID, lease.LeaseToken, code)
+// failTraced fails the job with code and keeps the error behind it: where it
+// happened and what it said. One code covers several causes (a busy renderer,
+// a render timeout, an unparsable PDF), so the code alone cannot be diagnosed.
+func (p *Processor) failTraced(ctx context.Context, lease sourcejobs.Lease, trace *sourceProcessingTrace, code, where string, cause error) error {
+	trace.markFailure(code)
+	detail := where
+	if cause != nil {
+		detail += ": " + cause.Error()
+	}
+	slog.Warn("Source processing failed", "job_id", lease.ID, "source_id", lease.SourceID,
+		"attempt_no", lease.AttemptNo, "error_code", code, "detail", detail)
+	return p.queue.FailWithDetail(ctx, lease.ID, lease.LeaseToken, code, detail)
 }
 
-func (p *Processor) failTraced(ctx context.Context, lease sourcejobs.Lease, trace *sourceProcessingTrace, code string) error {
-	trace.markFailure(code)
-	return p.fail(ctx, lease, code)
+// recordAttemptError keeps the error of an attempt that will be retried, so
+// a job that ends in retry_exhausted still says why.
+func (p *Processor) recordAttemptError(ctx context.Context, lease sourcejobs.Lease, stage string, err error) {
+	if err == nil || errors.Is(err, sourcejobs.ErrLeaseLost) || errors.Is(err, context.Canceled) {
+		return
+	}
+	detail := stage + ": " + err.Error()
+	slog.Warn("Source processing attempt failed", "job_id", lease.ID, "source_id", lease.SourceID,
+		"attempt_no", lease.AttemptNo, "detail", detail)
+	if p.queue == nil {
+		return
+	}
+	if recordErr := p.queue.RecordAttemptError(context.WithoutCancel(ctx), lease.ID, lease.LeaseToken, detail); recordErr != nil {
+		slog.Warn("Source processing attempt error not recorded", "job_id", lease.ID, "error", recordErr)
+	}
 }
 
 func stableRevisionID(sourceID, extractionConfigID string) string {

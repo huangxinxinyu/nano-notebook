@@ -32,6 +32,7 @@ import (
 	"github.com/huangxinxinyu/nano-notebook/internal/sourceprocessing"
 	"github.com/huangxinxinyu/nano-notebook/internal/sourceprojection"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -1178,4 +1179,134 @@ func sourceProcessingMediaType(format source.Format) string {
 		return "audio/mpeg"
 	}
 	return "text/plain"
+}
+
+func TestSourceProcessingFailureKeepsUnderlyingError(t *testing.T) {
+	api := newTestAPI(t)
+	owner := api.register(t, "failure-detail@example.com")
+	notebookID := createSourceTestNotebook(t, api, owner, "failure-detail")
+	ownerID := sourceTestUserID(t, api, "failure-detail@example.com")
+	payload := []byte("content whose recorded digest is wrong")
+	objectKey := seedProcessableSource(t, api, ownerID, notebookID, "src_failure_detail", "srcjob_failure_detail", source.FormatTXT, payload)
+	if _, err := api.db.Pool().Exec(context.Background(), `update source_sources set content_sha256=repeat('0',64) where id='src_failure_detail'`); err != nil {
+		t.Fatal(err)
+	}
+	queue := sourcejobs.NewQueue(api.db.Pool(), time.Minute)
+	lease, ok, err := queue.Claim(context.Background())
+	if err != nil || !ok || lease.SourceID != "src_failure_detail" {
+		t.Fatalf("Claim=%+v ok=%v err=%v", lease, ok, err)
+	}
+	// A retried attempt's error is kept while the job stays leased.
+	if err := queue.RecordAttemptError(context.Background(), lease.ID, lease.LeaseToken, "source.indexing: qdrant unavailable"); err != nil {
+		t.Fatal(err)
+	}
+	var detail *string
+	if err := api.db.Pool().QueryRow(context.Background(), `select last_error_detail from source_processing_jobs where id=$1`, lease.ID).Scan(&detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail == nil || *detail != "source.indexing: qdrant unavailable" {
+		t.Fatalf("attempt detail=%v", detail)
+	}
+
+	objects := objectstore.NewMemoryStore()
+	if err := objects.Put(context.Background(), objectKey, payload); err != nil {
+		t.Fatal(err)
+	}
+	processor := sourceprocessing.NewProcessor(api.db.Pool(), queue, evidence.NewPublisher(api.db.Pool(), objects), objects,
+		sourceprojection.New(api.db.Pool(), &memoryVectorStore{}, deterministicEmbedder{}), sourceprocessing.Config{
+			ExtractionConfigID: "extract-text-v1", MaxSourceBytes: 1 << 20, MaxNormalizedRunes: 10_000,
+		})
+	if err := processor.ProcessLease(context.Background(), lease); err != nil {
+		t.Fatalf("ProcessLease: %v", err)
+	}
+	var code string
+	if err := api.db.Pool().QueryRow(context.Background(), `select last_error_code,last_error_detail from source_processing_jobs where id=$1`, lease.ID).Scan(&code, &detail); err != nil {
+		t.Fatal(err)
+	}
+	if code != "source_integrity_mismatch" || detail == nil || !strings.HasPrefix(*detail, "source.validating original object: stored ") {
+		t.Fatalf("code=%q detail=%v", code, detail)
+	}
+}
+
+func TestSourceProcessingLeavesUnavailableRendererForRetry(t *testing.T) {
+	api := newTestAPI(t)
+	owner := api.register(t, "renderer-busy@example.com")
+	notebookID := createSourceTestNotebook(t, api, owner, "renderer-busy")
+	ownerID := sourceTestUserID(t, api, "renderer-busy@example.com")
+	payload := evidenceTestPDF("Renderer busy evidence.")
+	objectKey := seedProcessableSource(t, api, ownerID, notebookID, "src_renderer_busy", "srcjob_renderer_busy", source.FormatPDF, payload)
+	objects := objectstore.NewMemoryStore()
+	if err := objects.Put(context.Background(), objectKey, payload); err != nil {
+		t.Fatal(err)
+	}
+	queue := sourcejobs.NewQueue(api.db.Pool(), time.Minute)
+	lease, ok, err := queue.Claim(context.Background())
+	if err != nil || !ok {
+		t.Fatalf("Claim=%+v ok=%v err=%v", lease, ok, err)
+	}
+	busy := fmt.Errorf("%w: document renderer returned status 503: renderer busy: no render slot after waiting 4m0s", documentrender.ErrRendererUnavailable)
+	processor := sourceprocessing.NewProcessorWithExtractorTraceAndRenderer(
+		api.db.Pool(), queue, evidence.NewPublisher(api.db.Pool(), objects), objects, newRecordingEvidenceProjection(t, api),
+		sourceprocessing.NewNativeExtractor(nil, sourceprocessing.NativeExtractorConfig{}), fixedDocumentRenderer{err: busy}, nil,
+		sourceprocessing.Config{ExtractionConfigID: "extract-native-v1", MaxSourceBytes: 1 << 20, MaxNormalizedRunes: 10_000,
+			RenderConfigID: "pdfium-v1", RenderMaxPages: 10, RenderDPI: 144, RenderMaxPixelsPerPage: 1_000_000, RenderMaxOutputBytes: 1 << 20},
+	)
+	if err := processor.ProcessLease(context.Background(), lease); !errors.Is(err, documentrender.ErrRendererUnavailable) {
+		t.Fatalf("ProcessLease error = %v, want ErrRendererUnavailable", err)
+	}
+	// Not failed: the job keeps its lease, is retried when the lease expires,
+	// and keeps the reason in case its attempts run out.
+	var status string
+	var code, detail *string
+	var state source.State
+	if err := api.db.Pool().QueryRow(context.Background(), `
+		select j.status, j.last_error_code, j.last_error_detail, s.state
+		from source_processing_jobs j join source_sources s on s.id=j.source_id
+		where j.id=$1
+	`, lease.ID).Scan(&status, &code, &detail, &state); err != nil {
+		t.Fatal(err)
+	}
+	if status != "running" || code != nil || state == source.StateFailed || detail == nil ||
+		!strings.Contains(*detail, "source.normalizing: render: document renderer is unavailable") || !strings.Contains(*detail, "renderer busy") {
+		t.Fatalf("status=%q code=%v state=%q detail=%v", status, code, state, detail)
+	}
+}
+
+type dataExceptionPublisher struct{}
+
+func (dataExceptionPublisher) Publish(context.Context, evidence.PublishCommand) (evidence.Revision, bool, error) {
+	return evidence.Revision{}, false, &pgconn.PgError{Code: "22021", Message: `invalid byte sequence for encoding "UTF8": 0x00`}
+}
+
+func TestSourceProcessingFailsDataExceptionsWithoutRetry(t *testing.T) {
+	api := newTestAPI(t)
+	owner := api.register(t, "data-exception@example.com")
+	notebookID := createSourceTestNotebook(t, api, owner, "data-exception")
+	ownerID := sourceTestUserID(t, api, "data-exception@example.com")
+	payload := []byte("# Evidence\n\nText that PostgreSQL will refuse.\n")
+	objectKey := seedProcessableSource(t, api, ownerID, notebookID, "src_data_exception", "srcjob_data_exception", source.FormatTXT, payload)
+	objects := objectstore.NewMemoryStore()
+	if err := objects.Put(context.Background(), objectKey, payload); err != nil {
+		t.Fatal(err)
+	}
+	queue := sourcejobs.NewQueue(api.db.Pool(), time.Minute)
+	lease, ok, err := queue.Claim(context.Background())
+	if err != nil || !ok || lease.SourceID != "src_data_exception" {
+		t.Fatalf("Claim=%+v ok=%v err=%v", lease, ok, err)
+	}
+	processor := sourceprocessing.NewProcessor(api.db.Pool(), queue, dataExceptionPublisher{}, objects,
+		sourceprojection.New(api.db.Pool(), &memoryVectorStore{}, deterministicEmbedder{}), sourceprocessing.Config{
+			ExtractionConfigID: "extract-text-v1", MaxSourceBytes: 1 << 20, MaxNormalizedRunes: 10_000,
+		})
+	if err := processor.ProcessLease(context.Background(), lease); err != nil {
+		t.Fatalf("ProcessLease: %v", err)
+	}
+	var status, code string
+	var detail *string
+	if err := api.db.Pool().QueryRow(context.Background(), `select status,last_error_code,last_error_detail from source_processing_jobs where id=$1`, lease.ID).Scan(&status, &code, &detail); err != nil {
+		t.Fatal(err)
+	}
+	if status != "failed" || code != "extraction_invalid" || detail == nil || !strings.Contains(*detail, "SQLSTATE 22021") {
+		t.Fatalf("status=%q code=%q detail=%v", status, code, detail)
+	}
 }

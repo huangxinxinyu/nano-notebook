@@ -34,7 +34,7 @@ const (
 // It is a list, not a minimum version, because executor 52 (the product
 // default from release 65) is executor 48 renumbered and was never piloted
 // with the cap; a later executor opts in by being added here.
-var researchScoutCappedExecutors = map[int]bool{51: true}
+var researchScoutCappedExecutors = map[int]bool{51: true, 53: true}
 
 // RunStarter lets a runtime start work owned by a fresh Attempt before its
 // first decision. It must be idempotent: every Attempt of the Run calls it.

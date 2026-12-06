@@ -1052,7 +1052,10 @@ func loadWorkerConfig() (workerConfig, error) {
 	if err != nil {
 		return workerConfig{}, err
 	}
-	documentRenderTimeout, err := workerEnvDuration("NANO_DOCUMENT_RENDER_TIMEOUT", 100*time.Second)
+	// Covers the renderer's queue wait (NANO_DOCUMENT_RENDERER_MAX_QUEUE_WAIT,
+	// 4m) plus its render cap (90s) and transfer, so the renderer, not this
+	// timeout, ends a slow render and says why.
+	documentRenderTimeout, err := workerEnvDuration("NANO_DOCUMENT_RENDER_TIMEOUT", 6*time.Minute)
 	if err != nil {
 		return workerConfig{}, err
 	}

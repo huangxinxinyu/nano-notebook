@@ -14,7 +14,7 @@ func TestEmbeddedCatalogContainsSprint11ProductionAgents(t *testing.T) {
 		t.Fatal(err)
 	}
 	definitions := catalog.Definitions()
-	if got, want := len(definitions), 100; got != want {
+	if got, want := len(definitions), 101; got != want {
 		t.Fatalf("definitions=%d want=%d", got, want)
 	}
 	want := map[string]struct {
@@ -381,6 +381,10 @@ func TestEmbeddedCatalogContainsSprint11ProductionAgents(t *testing.T) {
 		},
 		"research.executor@52": {
 			executor: "research_root", model: "agent.deep-research-deepseek-flash@3",
+			tools: []string{"assemble_research_report", "complete_research", "edit_research_file", "inspect_source", "list_agents", "list_research_files", "read_research_file", "read_skill", "read_source", "read_tool_result", "read_url", "record_claim", "rewrite_todo_list", "run_python", "save_url_as_source", "search_evidence", "search_text", "spawn_agent", "update_todo_status", "wait_agent", "web_search", "write_research_file"},
+		},
+		"research.executor@53": {
+			executor: "research_root", model: "agent.deep-research-deepseek@3",
 			tools: []string{"assemble_research_report", "complete_research", "edit_research_file", "inspect_source", "list_agents", "list_research_files", "read_research_file", "read_skill", "read_source", "read_tool_result", "read_url", "record_claim", "rewrite_todo_list", "run_python", "save_url_as_source", "search_evidence", "search_text", "spawn_agent", "update_todo_status", "wait_agent", "web_search", "write_research_file"},
 		},
 		"research.executor@49": {
@@ -1245,6 +1249,34 @@ func TestReleaseDRB3OnlyCapsScoutsOverDRB2(t *testing.T) {
 	}
 	// The scout cap is runtime behavior keyed on the version; the
 	// Definition itself must not change.
+	executor.Version, executor.SHA256, executor.SourcePath = prior.Version, prior.SHA256, prior.SourcePath
+	if fmt.Sprintf("%+v", executor) != fmt.Sprintf("%+v", prior) {
+		t.Fatalf("executor=%+v prior=%+v", executor, prior)
+	}
+}
+
+func TestReleaseDRB4OnlyRenumbersTheExecutorOverDRB3(t *testing.T) {
+	catalog, err := LoadEmbedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, ok := catalog.ResolveRelease(MustParseReference("nano.drb@4"))
+	base, baseOK := catalog.ResolveRelease(MustParseReference("nano.drb@3"))
+	if !ok || !baseOK || len(release.Roots) != len(base.Roots) {
+		t.Fatalf("release=%+v base=%+v", release, base)
+	}
+	for root, reference := range release.Roots {
+		if want := base.Roots[root]; root != "research" && reference != want {
+			t.Fatalf("%s changed: %s -> %s", root, want, reference)
+		}
+	}
+	executor, ok := catalog.ResolveDefinition(release.Roots["research"])
+	prior, priorOK := catalog.ResolveDefinition(base.Roots["research"])
+	if !ok || !priorOK || executor.Version != 53 || prior.Version != 51 {
+		t.Fatalf("executor=%+v prior=%+v", executor, prior)
+	}
+	// Waiting for Source imports is runtime behavior keyed on the version;
+	// the Definition itself must not change.
 	executor.Version, executor.SHA256, executor.SourcePath = prior.Version, prior.SHA256, prior.SourcePath
 	if fmt.Sprintf("%+v", executor) != fmt.Sprintf("%+v", prior) {
 		t.Fatalf("executor=%+v prior=%+v", executor, prior)

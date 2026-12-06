@@ -12,6 +12,10 @@ import (
 var (
 	ErrRequestInvalid  = errors.New("document renderer Request is invalid")
 	ErrManifestInvalid = errors.New("document renderer Manifest is invalid")
+	// ErrRendererUnavailable marks a render that did not run because the
+	// renderer was overloaded or unreachable, not because the document is bad.
+	// Callers should retry it later rather than fail the document.
+	ErrRendererUnavailable = errors.New("document renderer is unavailable")
 )
 
 type Format string
@@ -51,6 +55,18 @@ type Manifest struct {
 	InputSHA256    string `json:"input_sha256"`
 	RenderConfigID string `json:"render_config_id"`
 	Pages          []Page `json:"pages"`
+	// UnencryptedPDF describes a copy of an encrypted input saved without its
+	// security handler, for text extraction the Go parser cannot decrypt.
+	UnencryptedPDF *Document `json:"unencrypted_pdf,omitempty"`
+}
+
+// UnencryptedPDFFilename names the unencrypted copy inside a render archive.
+const UnencryptedPDFFilename = "unencrypted.pdf"
+
+type Document struct {
+	Bytes    int64  `json:"bytes"`
+	SHA256   string `json:"sha256"`
+	Filename string `json:"filename"`
 }
 
 type Page struct {
@@ -66,6 +82,8 @@ type Page struct {
 type Result struct {
 	Manifest Manifest
 	Assets   []Asset
+	// UnencryptedPDF is the payload Manifest.UnencryptedPDF describes.
+	UnencryptedPDF []byte
 }
 
 type Asset struct {
@@ -103,6 +121,12 @@ func Validate(request Request, manifest Manifest) error {
 			return ErrManifestInvalid
 		}
 		totalBytes += page.Bytes
+	}
+	if document := manifest.UnencryptedPDF; document != nil {
+		if request.Format != FormatPDF || document.Filename != UnencryptedPDFFilename || document.Bytes < 1 ||
+			document.Bytes > request.MaxOutputBytes || !validSHA256(document.SHA256) {
+			return ErrManifestInvalid
+		}
 	}
 	return nil
 }

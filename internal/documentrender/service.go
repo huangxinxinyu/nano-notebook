@@ -3,16 +3,21 @@ package documentrender
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image/png"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
 )
 
 type ServiceConfig struct {
@@ -23,12 +28,18 @@ type ServiceConfig struct {
 	MaxPixelsPerPage int64
 	MaxOutputBytes   int64
 	MaxConcurrent    int
+	// MaxQueued requests may wait up to MaxQueueWait for one of the
+	// MaxConcurrent render slots; only a request beyond that is answered
+	// "renderer busy". Zero MaxQueued rejects as soon as every slot is taken.
+	MaxQueued    int
+	MaxQueueWait time.Duration
 }
 
 type ServiceHandler struct {
 	renderer  Adapter
 	config    ServiceConfig
 	admission chan struct{}
+	waiting   atomic.Int64
 }
 
 func NewServiceHandler(renderer Adapter, config ServiceConfig) (*ServiceHandler, error) {
@@ -36,7 +47,8 @@ func NewServiceHandler(renderer Adapter, config ServiceConfig) (*ServiceHandler,
 	config.RenderConfigID = strings.TrimSpace(config.RenderConfigID)
 	if renderer == nil || config.ServiceToken == "" || config.RenderConfigID == "" || config.MaxInputBytes < 1 || config.MaxInputBytes > 100*1024*1024 ||
 		config.MaxPages < 1 || config.MaxPages > 500 || config.MaxPixelsPerPage < 1 || config.MaxPixelsPerPage > 100_000_000 ||
-		config.MaxOutputBytes < 1 || config.MaxOutputBytes > 2<<30 || config.MaxConcurrent < 1 || config.MaxConcurrent > 64 {
+		config.MaxOutputBytes < 1 || config.MaxOutputBytes > 2<<30 || config.MaxConcurrent < 1 || config.MaxConcurrent > 64 ||
+		config.MaxQueued < 0 || config.MaxQueued > 1024 || (config.MaxQueued > 0 && (config.MaxQueueWait <= 0 || config.MaxQueueWait > 30*time.Minute)) {
 		return nil, errors.New("document renderer Service configuration is invalid")
 	}
 	return &ServiceHandler{renderer: renderer, config: config, admission: make(chan struct{}, config.MaxConcurrent)}, nil
@@ -60,6 +72,16 @@ func (h *ServiceHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "input too large", http.StatusRequestEntityTooLarge)
 		return
 	}
+	// Admit before reading the body: a waiting request then holds no payload,
+	// so memory stays bounded by MaxConcurrent inputs however many wait.
+	sourceID := r.Header.Get("X-Nano-Source-ID")
+	release, err := h.admit(r.Context(), sourceID)
+	if err != nil {
+		slog.Warn("document render rejected", "source_id", sourceID, "error", err)
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	}
+	defer release()
 	payload, err := io.ReadAll(io.LimitReader(r.Body, h.config.MaxInputBytes+1))
 	if err != nil {
 		http.Error(w, "invalid input", http.StatusBadRequest)
@@ -74,20 +96,26 @@ func (h *ServiceHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid render request", http.StatusBadRequest)
 		return
 	}
-	select {
-	case h.admission <- struct{}{}:
-		defer func() { <-h.admission }()
-	default:
-		http.Error(w, "renderer busy", http.StatusServiceUnavailable)
-		return
-	}
+	started := time.Now()
 	result, err := h.renderer.Render(r.Context(), request, payload)
 	if err != nil {
-		http.Error(w, "render failed", http.StatusUnprocessableEntity)
+		slog.Warn("document render failed", "source_id", request.SourceID, "input_bytes", len(payload),
+			"elapsed_ms", time.Since(started).Milliseconds(), "error", err)
+		reason := "render failed"
+		if errors.Is(err, ErrRequestInvalid) {
+			// The document itself was refused ("password required", "PDF has
+			// 600 pages, limit 500"); the worker records this reason. Other
+			// failures keep command output in the renderer log only.
+			reason = "document rejected: " + strings.TrimPrefix(err.Error(), ErrRequestInvalid.Error()+": ")
+		}
+		http.Error(w, reason, http.StatusUnprocessableEntity)
 		return
 	}
+	slog.Info("document rendered", "source_id", request.SourceID, "input_bytes", len(payload),
+		"pages", len(result.Assets), "elapsed_ms", time.Since(started).Milliseconds())
 	encoded, err := encodeArchive(request, result)
 	if err != nil {
+		slog.Warn("document render output invalid", "source_id", request.SourceID, "error", err)
 		http.Error(w, "invalid render output", http.StatusInternalServerError)
 		return
 	}
@@ -96,6 +124,40 @@ func (h *ServiceHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(encoded)
+}
+
+// admit takes a render slot, waiting for one while the request is alive, for
+// at most MaxQueueWait, and only if fewer than MaxQueued requests already wait.
+// Its errors read as the 503 reason the caller sees. An HTTP/1.1 client that
+// disconnects is noticed only once its body is read, so an abandoned waiter
+// keeps its place until admitted; a render it then starts is cancelled with
+// the request context, or wasted if the body was already buffered.
+func (h *ServiceHandler) admit(ctx context.Context, sourceID string) (func(), error) {
+	release := func() { <-h.admission }
+	select {
+	case h.admission <- struct{}{}:
+		return release, nil
+	default:
+	}
+	waiting := h.waiting.Add(1)
+	defer h.waiting.Add(-1)
+	if waiting > int64(h.config.MaxQueued) {
+		return nil, fmt.Errorf("renderer busy: %d renders running and %d waiting", h.config.MaxConcurrent, waiting-1)
+	}
+	started := time.Now()
+	timer := time.NewTimer(h.config.MaxQueueWait)
+	defer timer.Stop()
+	select {
+	case h.admission <- struct{}{}:
+		slog.Info("document render waited for a slot", "source_id", sourceID,
+			"wait_ms", time.Since(started).Milliseconds(), "waiting", h.waiting.Load()-1)
+		return release, nil
+	case <-timer.C:
+		return nil, fmt.Errorf("renderer busy: no render slot after waiting %s", h.config.MaxQueueWait)
+	case <-ctx.Done():
+		return nil, fmt.Errorf("render request ended after waiting %s for a slot: %w",
+			time.Since(started).Round(time.Millisecond), context.Cause(ctx))
+	}
 }
 
 func (h *ServiceHandler) requestFromHTTP(r *http.Request, payload []byte) (Request, error) {
@@ -157,6 +219,17 @@ func encodeArchive(request Request, result Result) ([]byte, error) {
 		if err := writeArchiveFile(archive, page.Filename, asset.Payload); err != nil {
 			return nil, err
 		}
+	}
+	if document := result.Manifest.UnencryptedPDF; document != nil {
+		digest := sha256.Sum256(result.UnencryptedPDF)
+		if int64(len(result.UnencryptedPDF)) != document.Bytes || hex.EncodeToString(digest[:]) != document.SHA256 {
+			return nil, ErrManifestInvalid
+		}
+		if err := writeArchiveFile(archive, document.Filename, result.UnencryptedPDF); err != nil {
+			return nil, err
+		}
+	} else if result.UnencryptedPDF != nil {
+		return nil, ErrManifestInvalid
 	}
 	if err := archive.Close(); err != nil {
 		return nil, err

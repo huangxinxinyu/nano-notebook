@@ -32,6 +32,14 @@ var actionErrorCatalog = map[string]ActionError{
 		Kind: "domain", Code: "retrieval_unavailable", Retryable: true,
 		Message: "Selected-source retrieval is currently unavailable.", Suggestion: "Retry once later or continue without claiming source support.",
 	},
+	"source_import_failed": {
+		Kind: "domain", Code: "source_import_failed",
+		Message: "This Source's import failed; it will never become searchable.", Suggestion: "Do not retry this Source. Use other Sources.",
+	},
+	"source_import_still_processing": {
+		Kind: "domain", Code: "source_import_still_processing",
+		Message: "This Source was still being processed after the import wait.", Suggestion: "Do not poll it. Continue with other Sources and name the gap if it matters.",
+	},
 	"evidence_scope_unavailable": {
 		Kind: "domain", Code: "evidence_scope_unavailable",
 		Message: "The requested Evidence scope is unavailable in this Research Run.", Suggestion: "Inspect an available Source again and use the exact source_id and entry_id it returns.",

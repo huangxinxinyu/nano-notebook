@@ -101,6 +101,18 @@ func Text(input Input) (Artifact, error) {
 func Finalize(artifact Artifact) (Artifact, error) {
 	artifact.SHA256 = ""
 	artifact.CanonicalJSON = nil
+	// PostgreSQL text cannot store U+0000, which some PDF text layers emit;
+	// publishing such text failed every attempt. A space keeps the rune
+	// count, so block offsets stay valid.
+	artifact.Text = strings.ReplaceAll(artifact.Text, "\x00", " ")
+	if len(artifact.Blocks) > 0 {
+		blocks := make([]Block, len(artifact.Blocks))
+		copy(blocks, artifact.Blocks)
+		for index := range blocks {
+			blocks[index].Text = strings.ReplaceAll(blocks[index].Text, "\x00", " ")
+		}
+		artifact.Blocks = blocks
+	}
 	canonical, err := canonicalArtifact(artifact)
 	if err != nil {
 		return Artifact{}, err

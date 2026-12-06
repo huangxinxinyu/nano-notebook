@@ -33,7 +33,10 @@ func loadConfig(t *testing.T, path string) bifrostConfig {
 	return config
 }
 
-func TestConfigRoutesOnlyGeminiEmbeddingModelThroughEnvironmentCredential(t *testing.T) {
+// The gemini key serves retrieval embeddings and the Source processing vision
+// model (the Worker's NANO_SOURCE_VISION_MODEL default). Other Gemini models
+// stay off the key.
+func TestConfigRoutesOnlyGeminiEmbeddingAndVisionModelsThroughEnvironmentCredential(t *testing.T) {
 	t.Parallel()
 
 	for _, path := range []string{"config.json", "config.prod.json"} {
@@ -43,7 +46,7 @@ func TestConfigRoutesOnlyGeminiEmbeddingModelThroughEnvironmentCredential(t *tes
 			t.Fatalf("%s gemini provider=%+v configured=%v", path, gemini, ok)
 		}
 		key := gemini.Keys[0]
-		if key.Value != "env.GEMINI_API_KEY" || !reflect.DeepEqual(key.Models, []string{"gemini-embedding-2"}) {
+		if key.Value != "env.GEMINI_API_KEY" || !reflect.DeepEqual(key.Models, []string{"gemini-embedding-2", "gemini-2.5-flash"}) {
 			t.Fatalf("%s gemini key config=%+v", path, key)
 		}
 		if _, ok := config.Providers["openrouter"]; !ok {

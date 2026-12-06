@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"slices"
@@ -1181,4 +1182,164 @@ func admitResearchExecutionForRelease(t *testing.T, api *testAPI, email, release
 		t.Fatalf("claim=%+v ok=%v err=%v", claimed, ok, err)
 	}
 	return claimed, admitted.ResearchSessionID, chatID, notebookID
+}
+
+func researchWriteFileAction(t *testing.T, api *testAPI) agent.Action {
+	t.Helper()
+	workspaceActions, err := agent.NewResearchWorkspaceActions(api.db.Pool(), objectstore.NewMemoryStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range workspaceActions {
+		if action.Definition().Name == "write_research_file" {
+			return action
+		}
+	}
+	t.Fatal("write_research_file is missing")
+	return nil
+}
+
+// Executor 53's root waits, once per Run, for Source imports before writing
+// a report section; the Source finishing wakes it before the deadline.
+func TestResearchSectionWriteWaitsForImportsAndSourceTerminalWakesIt(t *testing.T) {
+	api := newTestAPI(t)
+	claimed, _, _, _ := admitResearchExecutionForSourceImport(t, api, "research-section-wait@example.com")
+	service := researchsource.NewService(api.db.Pool(), &importPDFAcquirer{contents: map[string]webreader.Content{
+		"https://example.com/slow.pdf": {MediaType: webreader.MediaTypePDF, FinalURL: "https://example.com/slow.pdf", PDF: researchNativePDF("Slow PDF evidence.")},
+	}}, objectstore.NewMemoryStore())
+	if _, err := service.ImportResearchPDF(context.Background(), agent.ResearchSourceImportRequest{
+		URL: "https://example.com/slow.pdf", ActionID: "decision:1/action:0", Attempt: attemptFromClaim(claimed),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	write := researchWriteFileAction(t, api)
+	input := json.RawMessage(`{"path":"sections/01-summary.md","content":"Draft."}`)
+
+	// Executor 51 keeps writing at once.
+	result, err := write.Execute(context.Background(), agent.ActionRequest{
+		ActionID: "decision:2/action:0", Attempt: attemptFromClaim(claimed),
+		Definition: agentcatalog.MustParseReference("research.executor@51"), Input: input,
+	})
+	if err != nil || result.Status != agent.ActionSucceeded {
+		t.Fatalf("executor 51 write=%+v err=%v", result, err)
+	}
+
+	request := agent.ActionRequest{
+		ActionID: "decision:3/action:0", Attempt: attemptFromClaim(claimed),
+		Definition: agentcatalog.MustParseReference("research.executor@53"), Input: input,
+	}
+	if _, err := write.Execute(context.Background(), request); !errors.Is(err, agent.ErrLeaseLost) {
+		t.Fatalf("executor 53 write error=%v, want the Attempt parked", err)
+	}
+	var runStatus, jobStatus string
+	var waitSeconds float64
+	if err := api.db.Pool().QueryRow(context.Background(), `
+		select run.status,job.status,extract(epoch from job.available_at-now())
+		from agent_runs run join agent_jobs job on job.run_id=run.id where run.id=$1
+	`, claimed.RunID).Scan(&runStatus, &jobStatus, &waitSeconds); err != nil {
+		t.Fatal(err)
+	}
+	if runStatus != "queued" || jobStatus != "queued" || waitSeconds < 290 || waitSeconds > 300 {
+		t.Fatalf("parked run=%s job=%s wait=%.0fs", runStatus, jobStatus, waitSeconds)
+	}
+
+	sourceQueue := sourcejobs.NewQueue(api.db.Pool(), 30*time.Second)
+	sourceLease, ok, err := sourceQueue.Claim(context.Background())
+	if err != nil || !ok {
+		t.Fatalf("Source claim=%+v ok=%t err=%v", sourceLease, ok, err)
+	}
+	if err := sourceQueue.Fail(context.Background(), sourceLease.ID, sourceLease.LeaseToken, "extraction_invalid"); err != nil {
+		t.Fatal(err)
+	}
+	replayed, ok, err := jobs.NewQueue(api.db.Pool()).ClaimNext(context.Background())
+	if err != nil || !ok || replayed.RunID != claimed.RunID {
+		t.Fatalf("woken claim=%+v ok=%t err=%v", replayed, ok, err)
+	}
+	request.Attempt = attemptFromClaim(replayed)
+	result, err = write.Execute(context.Background(), request)
+	if err != nil || result.Status != agent.ActionSucceeded {
+		t.Fatalf("replayed write=%+v err=%v", result, err)
+	}
+}
+
+// A wait that outlasts ResearchSourceImportWait stops parking and writes;
+// later sections do not wait again.
+func TestResearchSectionWriteProceedsAfterTheImportWaitExpires(t *testing.T) {
+	api := newTestAPI(t)
+	claimed, _, _, _ := admitResearchExecutionForSourceImport(t, api, "research-section-expired@example.com")
+	service := researchsource.NewService(api.db.Pool(), &importPDFAcquirer{contents: map[string]webreader.Content{
+		"https://example.com/stuck.pdf": {MediaType: webreader.MediaTypePDF, FinalURL: "https://example.com/stuck.pdf", PDF: researchNativePDF("Stuck PDF evidence.")},
+	}}, objectstore.NewMemoryStore())
+	if _, err := service.ImportResearchPDF(context.Background(), agent.ResearchSourceImportRequest{
+		URL: "https://example.com/stuck.pdf", ActionID: "decision:1/action:0", Attempt: attemptFromClaim(claimed),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var sourceID string
+	if err := api.db.Pool().QueryRow(context.Background(), `select source_id from research_source_imports where run_id=$1`, claimed.RunID).Scan(&sourceID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := api.db.Pool().Exec(context.Background(), `
+		insert into agent_source_import_waits(run_id,action_id,source_id,deadline_at)
+		values($1,'research_sections_import_wait',$2,now()-interval '1 second')
+	`, claimed.RunID, sourceID); err != nil {
+		t.Fatal(err)
+	}
+	write := researchWriteFileAction(t, api)
+	for index, path := range []string{"sections/01-summary.md", "sections/02-detail.md"} {
+		result, err := write.Execute(context.Background(), agent.ActionRequest{
+			ActionID: fmt.Sprintf("decision:%d/action:0", index+2), Attempt: attemptFromClaim(claimed),
+			Definition: agentcatalog.MustParseReference("research.executor@53"),
+			Input:      json.RawMessage(fmt.Sprintf(`{"path":%q,"content":"Draft."}`, path)),
+		})
+		if err != nil || result.Status != agent.ActionSucceeded {
+			t.Fatalf("%s write=%+v err=%v", path, result, err)
+		}
+	}
+}
+
+// inspect_source on a Source still importing parks the Attempt; once the
+// import failed it says so instead of a generic refusal.
+func TestResearchInspectSourceWaitsForItsImportAndNamesAFailure(t *testing.T) {
+	api := newTestAPI(t)
+	claimed, _, _, _ := admitResearchExecutionForSourceImport(t, api, "research-inspect-wait@example.com")
+	service := researchsource.NewService(api.db.Pool(), &importPDFAcquirer{contents: map[string]webreader.Content{
+		"https://example.com/inspect.pdf": {MediaType: webreader.MediaTypePDF, FinalURL: "https://example.com/inspect.pdf", PDF: researchNativePDF("Inspect PDF evidence.")},
+	}}, objectstore.NewMemoryStore())
+	if _, err := service.ImportResearchPDF(context.Background(), agent.ResearchSourceImportRequest{
+		URL: "https://example.com/inspect.pdf", ActionID: "decision:1/action:0", Attempt: attemptFromClaim(claimed),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var sourceID string
+	if err := api.db.Pool().QueryRow(context.Background(), `select source_id from research_source_imports where run_id=$1`, claimed.RunID).Scan(&sourceID); err != nil {
+		t.Fatal(err)
+	}
+	inspect := agent.NewInspectSourceAction(agent.NewSourceInspectionService(api.db.Pool(), objectstore.NewMemoryStore()))
+	request := agent.ActionRequest{
+		ActionID: "decision:2/action:0", Attempt: attemptFromClaim(claimed),
+		Definition: agentcatalog.MustParseReference("research.executor@53"),
+		Input:      json.RawMessage(fmt.Sprintf(`{"source_id":%q}`, sourceID)),
+	}
+	if _, err := inspect.Execute(context.Background(), request); !errors.Is(err, agent.ErrLeaseLost) {
+		t.Fatalf("inspect error=%v, want the Attempt parked", err)
+	}
+	sourceQueue := sourcejobs.NewQueue(api.db.Pool(), 30*time.Second)
+	sourceLease, ok, err := sourceQueue.Claim(context.Background())
+	if err != nil || !ok {
+		t.Fatalf("Source claim=%+v ok=%t err=%v", sourceLease, ok, err)
+	}
+	if err := sourceQueue.Fail(context.Background(), sourceLease.ID, sourceLease.LeaseToken, "extraction_invalid"); err != nil {
+		t.Fatal(err)
+	}
+	replayed, ok, err := jobs.NewQueue(api.db.Pool()).ClaimNext(context.Background())
+	if err != nil || !ok || replayed.RunID != claimed.RunID {
+		t.Fatalf("woken claim=%+v ok=%t err=%v", replayed, ok, err)
+	}
+	request.Attempt = attemptFromClaim(replayed)
+	result, err := inspect.Execute(context.Background(), request)
+	if err != nil || result.Status != agent.ActionDomainError || result.Error == nil || result.Error.Code != "source_import_failed" ||
+		!strings.Contains(result.Error.Message, "extraction_invalid") {
+		t.Fatalf("inspect after failure=%+v err=%v", result, err)
+	}
 }
