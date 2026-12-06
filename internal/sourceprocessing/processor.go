@@ -209,6 +209,12 @@ func (p *Processor) ProcessLease(ctx context.Context, lease sourcejobs.Lease) (r
 		// attempts run out (retry_exhausted).
 		return fmt.Errorf("render: %w", err)
 	}
+	if errors.Is(err, documentrender.ErrPageBudgetExceeded) {
+		// Too many pages is a size limit, not an unreadable document; the
+		// Research model sees processing_budget_exceeded and can look for a
+		// shorter version instead of another copy of the same file.
+		return p.failTraced(ctx, lease, trace, "processing_budget_exceeded", stage+" render", err)
+	}
 	if err != nil {
 		return p.failTraced(ctx, lease, trace, "extraction_invalid", stage+" render", err)
 	}

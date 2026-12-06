@@ -9,6 +9,10 @@ import (
 	"unicode/utf8"
 )
 
+// documentTooLargeReason starts the renderer's 422 body for a document over
+// the page budget; the HTTP Adapter maps it back to ErrPageBudgetExceeded.
+const documentTooLargeReason = "document too large: "
+
 var (
 	ErrRequestInvalid  = errors.New("document renderer Request is invalid")
 	ErrManifestInvalid = errors.New("document renderer Manifest is invalid")
@@ -16,6 +20,10 @@ var (
 	// renderer was overloaded or unreachable, not because the document is bad.
 	// Callers should retry it later rather than fail the document.
 	ErrRendererUnavailable = errors.New("document renderer is unavailable")
+	// ErrPageBudgetExceeded marks a document with more pages than the
+	// request allows. It is also ErrRequestInvalid; callers that tell a
+	// too-large document from an unreadable one check this first.
+	ErrPageBudgetExceeded = errors.New("document exceeds the page budget")
 )
 
 type Format string

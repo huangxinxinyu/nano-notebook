@@ -130,7 +130,8 @@ func TestEngineRejectsDocumentsPDFiumJudgesWithItsReason(t *testing.T) {
 			payload := rendererPDF("one")
 			runner := &fakeCommandRunner{run: func(context.Context, string, string, ...string) error { return testCase.exit }}
 			_, err := pdfiumEngine(t, runner).Render(context.Background(), renderRequest(payload, documentrender.FormatPDF, "pdfium-v1", 1), payload)
-			if !errors.Is(err, documentrender.ErrRequestInvalid) || !strings.Contains(err.Error(), testCase.reason) {
+			if !errors.Is(err, documentrender.ErrRequestInvalid) || !strings.Contains(err.Error(), testCase.reason) ||
+				errors.Is(err, documentrender.ErrPageBudgetExceeded) != (testCase.exit.code == 6) {
 				t.Fatalf("Render error = %v, want ErrRequestInvalid with %q", err, testCase.reason)
 			}
 		})

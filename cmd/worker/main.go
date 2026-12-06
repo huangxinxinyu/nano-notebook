@@ -1165,7 +1165,7 @@ func loadWorkerConfig() (workerConfig, error) {
 		RetrievalBootstrapConfigPath: env("NANO_RETRIEVAL_BOOTSTRAP_CONFIG_PATH", "evals/rag/pinned-config-v1.json"),
 		SourceProcessingLease:        sourceProcessingLease, SourceProcessingHeartbeat: sourceProcessingHeartbeat,
 		SourceProcessingPoll: sourceProcessingPoll, SourceExtractionConfigID: env("NANO_SOURCE_EXTRACTION_CONFIG_ID", "extract-text-v1"),
-		SourceVisionModel:            env("NANO_SOURCE_VISION_MODEL", "gemini/gemini-2.5-flash"),
+		SourceVisionModel:            env("NANO_SOURCE_VISION_MODEL", "gemini/gemini-3.5-flash-lite"),
 		SourceTranscriptionModel:     env("NANO_SOURCE_TRANSCRIPTION_MODEL", "openai/whisper-1"),
 		SourceVisionPromptVersion:    env("NANO_SOURCE_VISION_PROMPT_VERSION", models.ImageEvidenceNormalizerPromptVersion),
 		SourceMaxVisionPages:         sourceMaxVisionPages,

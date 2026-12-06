@@ -35,7 +35,10 @@ Bifrost resolves from `infra/compose/.env`, which stays gitignored:
 
 A key serves only the models in its `models` list; any other model gets an
 immediate Bifrost 400. The `gemini` key lists `gemini-embedding-2` and
-`gemini-2.5-flash`, the Worker's `NANO_SOURCE_VISION_MODEL` default. No
+`gemini-3.5-flash-lite`, the Worker's `NANO_SOURCE_VISION_MODEL` default
+(Google stopped serving `gemini-2.5-flash` to new keys; a call returns 404
+"no longer available to new users", so an allowlisted model can still be
+gone upstream). No
 provider serves the transcription default `openai/whisper-1`, so audio
 Sources fail until one is added.
 

@@ -102,7 +102,11 @@ func (h *ServiceHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("document render failed", "source_id", request.SourceID, "input_bytes", len(payload),
 			"elapsed_ms", time.Since(started).Milliseconds(), "error", err)
 		reason := "render failed"
-		if errors.Is(err, ErrRequestInvalid) {
+		if errors.Is(err, ErrPageBudgetExceeded) {
+			// Distinct from an unreadable document, so the worker can say the
+			// Source is too large rather than broken.
+			reason = documentTooLargeReason + strings.TrimPrefix(err.Error(), ErrRequestInvalid.Error()+": "+ErrPageBudgetExceeded.Error()+": ")
+		} else if errors.Is(err, ErrRequestInvalid) {
 			// The document itself was refused ("password required", "PDF has
 			// 600 pages, limit 500"); the worker records this reason. Other
 			// failures keep command output in the renderer log only.

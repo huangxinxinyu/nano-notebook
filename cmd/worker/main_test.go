@@ -237,7 +237,7 @@ func TestLoadWorkerConfigIncludesKafkaTraceAndPurgeSettings(t *testing.T) {
 	t.Setenv("NANO_SOURCE_PROCESSING_HEARTBEAT_INTERVAL", "10s")
 	t.Setenv("NANO_SOURCE_PROCESSING_POLL_INTERVAL", "250ms")
 	t.Setenv("NANO_SOURCE_EXTRACTION_CONFIG_ID", "extract-text-v1")
-	t.Setenv("NANO_SOURCE_VISION_MODEL", "gemini/gemini-2.5-flash")
+	t.Setenv("NANO_SOURCE_VISION_MODEL", "gemini/gemini-3.5-flash-lite")
 	t.Setenv("NANO_SOURCE_TRANSCRIPTION_MODEL", "openai/whisper-1")
 	t.Setenv("NANO_SOURCE_VISION_PROMPT_VERSION", models.ImageEvidenceNormalizerPromptVersion)
 	t.Setenv("NANO_SOURCE_MAX_VISION_PAGES", "12")
@@ -304,7 +304,7 @@ func TestLoadWorkerConfigIncludesKafkaTraceAndPurgeSettings(t *testing.T) {
 		config.QdrantCollection != "source-evidence" || config.QdrantDenseDimensions != 768 ||
 		config.SourceProcessingLease != 45*time.Second || config.SourceProcessingHeartbeat != 10*time.Second ||
 		config.SourceProcessingPoll != 250*time.Millisecond || config.SourceExtractionConfigID != "extract-text-v1" ||
-		config.SourceVisionModel != "gemini/gemini-2.5-flash" || config.SourceTranscriptionModel != "openai/whisper-1" ||
+		config.SourceVisionModel != "gemini/gemini-3.5-flash-lite" || config.SourceTranscriptionModel != "openai/whisper-1" ||
 		config.SourceVisionPromptVersion != models.ImageEvidenceNormalizerPromptVersion || config.SourceMaxVisionPages != 12 ||
 		config.DocumentRendererURL != "http://renderer.internal:8084" || config.DocumentRendererServiceToken != "renderer-secret" ||
 		config.DocumentRenderConfigID != "pdfium-lo-v7" || config.DocumentRenderTimeout != 70*time.Second ||
@@ -370,12 +370,12 @@ func TestModelCallLabelsCoverReleasePinnedModels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	labels := modelCallLabels(catalog, workerConfig{LeaderModel: "openrouter/qwen/qwen-plus", ResearchModel: "openrouter/qwen/qwen-plus", SourceVisionModel: "gemini/gemini-2.5-flash"})
+	labels := modelCallLabels(catalog, workerConfig{LeaderModel: "openrouter/qwen/qwen-plus", ResearchModel: "openrouter/qwen/qwen-plus", SourceVisionModel: "gemini/gemini-3.5-flash-lite"})
 	want := map[string]bool{}
 	for _, label := range labels {
 		want[label] = true
 	}
-	for _, model := range []string{"openrouter/qwen/qwen-plus", "openrouter/deepseek/deepseek-v4-pro", "openrouter/deepseek/deepseek-v4-flash", "gemini/gemini-2.5-flash"} {
+	for _, model := range []string{"openrouter/qwen/qwen-plus", "openrouter/deepseek/deepseek-v4-pro", "openrouter/deepseek/deepseek-v4-flash", "gemini/gemini-3.5-flash-lite"} {
 		if !want[model] {
 			t.Fatalf("model call labels %v miss %s", labels, model)
 		}
