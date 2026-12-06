@@ -177,3 +177,99 @@ func TestResearchReadersCoverEachArxivPaperOnce(t *testing.T) {
 		t.Fatalf("children=%d err=%v", children, err)
 	}
 }
+
+func TestResearchWaitAgentDispatchesNoReaderOnceTheTreeBudgetIsSpent(t *testing.T) {
+	api := newTestAPI(t)
+	ctx := context.Background()
+	parent, _, _, _ := admitResearchExecutionForRelease(t, api, "reader-queue-budget@example.com", "nano.drb@5")
+	runtime, err := agent.NewResearchRuntime(api.db.Pool(), promptcatalog.MustLoadEmbedded())
+	if err != nil {
+		t.Fatal(err)
+	}
+	execution, err := runtime.Load(ctx, attemptFromClaim(parent))
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, ok := agentcatalog.MustLoadEmbedded().ResolveDefinition(agentcatalog.MustParseReference("research.executor@54"))
+	if !ok {
+		t.Fatal("missing research.executor@54")
+	}
+	f := runtimeSubagentFixture{api: api, parent: parent, runtime: runtime, execution: execution, definition: definition, tools: map[string]agent.Action{}, sink: &capturingDirectTraceSink{}}
+	for _, registration := range agent.NewRuntimeSubagentToolRegistrations(api.db.Pool()) {
+		f.tools[registration.Action.Definition().Name] = registration.Action
+	}
+	attempt := attemptFromClaim(parent)
+
+	spawns := make([]models.ActionProposal, 4)
+	for i := range spawns {
+		input, _ := json.Marshal(map[string]string{"message": fmt.Sprintf("Read one long document for the parent researcher, in full: Paper %d (https://example.com/paper-%d).", i, i), "task_name": "reader"})
+		spawns[i] = models.ActionProposal{Name: "spawn_agent", Input: input}
+	}
+	appendResearchProposal(t, runtime, attempt, 1, spawns)
+	readers := make([]string, len(spawns))
+	for i, spawn := range spawns {
+		result, err := f.tools["spawn_agent"].Execute(ctx, f.request("spawn_agent", fmt.Sprintf("decision:1/action:%d", i), spawn.Input, attempt))
+		if err != nil || result.Status != agent.ActionSucceeded {
+			t.Fatalf("spawn %d=%+v err=%v", i, result, err)
+		}
+		appendResearchResult(t, runtime, attempt, 1, i, result)
+		var output struct {
+			AgentID string `json:"agent_id"`
+		}
+		_ = json.Unmarshal(result.Output, &output)
+		readers[i] = output.AgentID
+	}
+	const queuedURL = "https://example.com/queued-paper"
+	readInput := json.RawMessage(`{"url":"` + queuedURL + `"}`)
+	appendResearchProposal(t, runtime, attempt, 2, []models.ActionProposal{{Name: "read_url", Input: readInput}})
+	excerpt, _ := json.Marshal(map[string]any{
+		"outcome": "reader_capacity_excerpt", "requested_url": queuedURL, "final_url": queuedURL,
+		"title": "Queued paper", "markdown": "Opening excerpt", "engine": "lightweight", "word_count": 11861, "truncated": true,
+	})
+	appendResearchResult(t, runtime, attempt, 2, 0, agent.ActionResult{Status: agent.ActionSucceeded, Output: excerpt})
+
+	child := f.claimChild(t, readers[0])
+	if _, err := runtime.Load(ctx, attemptFromClaim(child)); err != nil {
+		t.Fatal(err)
+	}
+	draft := models.FinalDraft{Text: "Reader finished with cards a1-a3"}
+	checkpoint, _ := agent.NewFinalDraftCheckpoint(1, draft)
+	if _, err := runtime.AppendCheckpoint(ctx, attemptFromClaim(child), checkpoint); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.PublishFinal(ctx, attemptFromClaim(child), draft); err != nil {
+		t.Fatal(err)
+	}
+	children := func() int {
+		var count int
+		if err := api.db.Pool().QueryRow(ctx, `select count(*) from agent_subagents where parent_run_id=$1`, parent.RunID).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	setActionsConsumed := func(spent bool) {
+		if _, err := api.db.Pool().Exec(ctx, `update agent_trees set actions_consumed=case when $2 then action_limit else 0 end
+			where id=(select tree_id from agent_runs where id=$1)`, parent.RunID, spent); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A reader slot is free and a document is queued, but the tree has spent
+	// its Actions: wait_agent still answers, and starts no reader.
+	setActionsConsumed(true)
+	waitInput, _ := json.Marshal(map[string]any{"agent_ids": readers, "timeout_ms": 0})
+	appendResearchProposal(t, runtime, attempt, 3, []models.ActionProposal{{Name: "wait_agent", Input: waitInput}})
+	spent, err := f.tools["wait_agent"].Execute(ctx, f.request("wait_agent", "decision:3/action:0", waitInput, attempt))
+	if err != nil || spent.Status != agent.ActionSucceeded || strings.Contains(string(spent.Output), "auto_dispatched_readers") || children() != 4 {
+		t.Fatalf("spent wait=%s children=%d err=%v", spent.Output, children(), err)
+	}
+	appendResearchResult(t, runtime, attempt, 3, 0, spent)
+
+	// With budget left, the same wait dispatches the queued document.
+	setActionsConsumed(false)
+	appendResearchProposal(t, runtime, attempt, 4, []models.ActionProposal{{Name: "wait_agent", Input: waitInput}})
+	open, err := f.tools["wait_agent"].Execute(ctx, f.request("wait_agent", "decision:4/action:0", waitInput, attempt))
+	if err != nil || open.Status != agent.ActionSucceeded || !strings.Contains(string(open.Output), "auto_dispatched_readers") || children() != 5 {
+		t.Fatalf("open wait=%s children=%d err=%v", open.Output, children(), err)
+	}
+}

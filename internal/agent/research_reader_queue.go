@@ -135,12 +135,27 @@ func loadResearchAutoReadersInTx(ctx context.Context, tx pgx.Tx, rootRunID strin
 	return readers, rows.Err()
 }
 
+// From executor v54 a root whose tree budget is spent no longer dispatches
+// queued or recommended readers from wait_agent. wait_agent stays open for
+// wrap-up, and on DRB task 59 it started readers that had no tools from their
+// first decision: one returned a read_url call written as text as its Final.
+const researchSpentBudgetNoDispatchVersion = 54
+
 // waitAgentResearchQueue drains the reader queue for a waiting root Researcher
 // and reports every reader the runtime has dispatched, so the model can wait
 // on them too. Older executor versions keep the plain wait_agent result.
 func waitAgentResearchQueue(ctx context.Context, tx pgx.Tx, request ActionRequest) ([]researchAutoReader, error) {
 	if request.Definition.Identity != "research.executor" || request.Definition.Version < researchQueuedReaderVersion {
 		return nil, nil
+	}
+	if request.Definition.Version >= researchSpentBudgetNoDispatchVersion {
+		spent, err := modelBudgetExhaustedForRun(ctx, tx, request.Attempt.RunID)
+		if err != nil {
+			return nil, err
+		}
+		if spent {
+			return loadResearchAutoReadersInTx(ctx, tx, request.Attempt.RunID)
+		}
 	}
 	if err := dispatchQueuedResearchReadsInTx(ctx, tx, request); err != nil {
 		return nil, err
