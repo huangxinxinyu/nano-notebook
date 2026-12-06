@@ -169,8 +169,9 @@ func (c *BifrostClient) DescribeImage(ctx context.Context, request VisionRequest
 			Role    string `json:"role"`
 			Content any    `json:"content"`
 		} `json:"messages"`
-		Stream              bool `json:"stream"`
-		MaxCompletionTokens int  `json:"max_completion_tokens"`
+		Stream              bool            `json:"stream"`
+		MaxCompletionTokens int             `json:"max_completion_tokens"`
+		ResponseFormat      json.RawMessage `json:"response_format"`
 	}{
 		Model: request.Model,
 		Messages: []struct {
@@ -180,7 +181,7 @@ func (c *BifrostClient) DescribeImage(ctx context.Context, request VisionRequest
 			{Role: "system", Content: systemPrompt},
 			{Role: "user", Content: []contentPart{{Type: "text", Text: fmt.Sprintf("Image bounds: width=%d height=%d.", request.Width, request.Height)}, imagePart}},
 		},
-		Stream: false, MaxCompletionTokens: c.maxCompletionTokens,
+		Stream: false, MaxCompletionTokens: c.maxCompletionTokens, ResponseFormat: visionRegionsResponseFormat,
 	})
 	if err != nil {
 		return VisionOutcome{}, err
@@ -214,21 +215,30 @@ func (c *BifrostClient) DescribeImage(ctx context.Context, request VisionRequest
 	var providerResult struct {
 		Regions []VisionRegion `json:"regions"`
 	}
-	decoder := json.NewDecoder(strings.NewReader(*decoded.Choices[0].Message.Content))
+	decoder := json.NewDecoder(strings.NewReader(unfenceJSON(*decoded.Choices[0].Message.Content)))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&providerResult) != nil || len(providerResult.Regions) == 0 || len(providerResult.Regions) > 256 {
+	// No regions is a valid answer for a page with nothing readable (a blank
+	// or purely decorative page); gemini-3.5-flash-lite returns it that way.
+	if decoder.Decode(&providerResult) != nil || providerResult.Regions == nil || len(providerResult.Regions) > 256 {
 		return VisionOutcome{}, &ModelError{Kind: ErrorInvalidResponse, Err: errors.New("invalid vision regions")}
 	}
-	for index := range providerResult.Regions {
-		region := &providerResult.Regions[index]
+	regions := make([]VisionRegion, 0, len(providerResult.Regions))
+	for _, region := range providerResult.Regions {
 		region.Text = strings.TrimSpace(region.Text)
 		if region.Text == "" || !utf8.ValidString(region.Text) || utf8.RuneCountInString(region.Text) > 8_000 ||
 			invalidVisionNumber(region.X) || invalidVisionNumber(region.Y) || invalidVisionNumber(region.Width) || invalidVisionNumber(region.Height) ||
-			region.X < 0 || region.Y < 0 || region.Width <= 0 || region.Height <= 0 ||
-			region.X+region.Width > float64(request.Width) || region.Y+region.Height > float64(request.Height) {
+			region.Width <= 0 || region.Height <= 0 {
 			return VisionOutcome{}, &ModelError{Kind: ErrorInvalidResponse, Err: errors.New("unbounded vision region")}
 		}
+		// Coordinates only place the evidence on the page, and the model's
+		// boxes overrun the image edge by a few percent; clip them to the
+		// image instead of failing the page. A box wholly outside is dropped.
+		region = clipVisionRegion(region, float64(request.Width), float64(request.Height))
+		if region.Width > 0 && region.Height > 0 {
+			regions = append(regions, region)
+		}
 	}
+	providerResult.Regions = regions
 	metadata, err := capabilityMetadata(request.Model, decoded.Provider, decoded.Model, decoded.Usage.PromptTokens,
 		decoded.Usage.TotalTokens, latency, decoded.Cost, decoded.CostCurrency, decoded.CostSource)
 	if err != nil {
@@ -289,4 +299,33 @@ func allowedImageMediaType(mediaType string) bool {
 
 func invalidVisionNumber(value float64) bool {
 	return math.IsNaN(value) || math.IsInf(value, 0)
+}
+
+// unfenceJSON removes one Markdown code fence around a JSON answer, which
+// gemini-3.5-flash-lite adds even when told to return only JSON.
+func unfenceJSON(content string) string {
+	trimmed := strings.TrimSpace(content)
+	if !strings.HasPrefix(trimmed, "```") || !strings.HasSuffix(trimmed, "```") || len(trimmed) < 6 {
+		return content
+	}
+	inner := strings.TrimSuffix(strings.TrimPrefix(trimmed, "```"), "```")
+	if newline := strings.IndexByte(inner, '\n'); newline >= 0 && strings.TrimSpace(inner[:newline]) == "json" {
+		inner = inner[newline+1:]
+	}
+	return strings.TrimSpace(inner)
+}
+
+// visionRegionsResponseFormat asks the provider for JSON that matches
+// image_evidence_regions.v1, so the answer is neither fenced nor reshaped
+// (x2/y2, nested boxes, missing sizes), which gemini-3.5-flash-lite did
+// when the format was stated only in the prompt.
+var visionRegionsResponseFormat = json.RawMessage(`{"type":"json_schema","json_schema":{"name":"image_evidence_regions","strict":true,"schema":{"type":"object","additionalProperties":false,"required":["regions"],"properties":{"regions":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["text","x","y","width","height"],"properties":{"text":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"width":{"type":"number"},"height":{"type":"number"}}}}}}}}`)
+
+// clipVisionRegion intersects a region with the image bounds.
+func clipVisionRegion(region VisionRegion, width, height float64) VisionRegion {
+	left, top := math.Max(region.X, 0), math.Max(region.Y, 0)
+	right, bottom := math.Min(region.X+region.Width, width), math.Min(region.Y+region.Height, height)
+	region.X, region.Y = left, top
+	region.Width, region.Height = math.Max(right-left, 0), math.Max(bottom-top, 0)
+	return region
 }

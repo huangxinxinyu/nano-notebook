@@ -26,7 +26,7 @@
           "value": "env.GEMINI_API_KEY",
           "models": [
             "gemini-embedding-2",
-            "gemini-2.5-flash"
+            "gemini-3.5-flash-lite"
           ],
           "weight": 1
         }

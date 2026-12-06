@@ -81,8 +81,10 @@ func PDFWithVisualPages(input Input, visualPages []VisualPage) (Artifact, error)
 	visualByPage := make(map[int]VisualPage, len(visualPages))
 	totalVisualRegions := 0
 	for _, visual := range visualPages {
+		// A page the vision model found nothing readable on has no regions and
+		// contributes no blocks; a document with no blocks at all still fails.
 		if visual.Ordinal < 1 || visual.Ordinal > pageCount || visual.Width < 1 || visual.Height < 1 ||
-			len(visual.Regions) < 1 || len(visual.Regions) > 256 {
+			len(visual.Regions) > 256 {
 			return Artifact{}, errors.New("invalid PDF visual page")
 		}
 		if _, duplicate := visualByPage[visual.Ordinal]; duplicate {

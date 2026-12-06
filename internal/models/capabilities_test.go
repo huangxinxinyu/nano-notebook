@@ -3,6 +3,7 @@ package models
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -63,9 +64,13 @@ func TestBifrostVisionReturnsOnlyBoundedImageRegions(t *testing.T) {
 				Role    string          `json:"role"`
 				Content json.RawMessage `json:"content"`
 			} `json:"messages"`
+			ResponseFormat json.RawMessage `json:"response_format"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Fatal(err)
+		}
+		if !strings.Contains(string(request.ResponseFormat), `"json_schema"`) || !strings.Contains(string(request.ResponseFormat), `"image_evidence_regions"`) {
+			t.Fatalf("vision request asks for no structured output: %s", request.ResponseFormat)
 		}
 		if request.Model != "gemini/gemini-2.5-flash" || len(request.Messages) != 2 ||
 			!strings.Contains(string(request.Messages[1].Content), "data:image/png;base64,aW1hZ2U=") {
@@ -114,10 +119,52 @@ func TestBifrostMediaCapabilitiesRejectUnboundedProviderResults(t *testing.T) {
 	if _, err := client.Transcribe(context.Background(), TranscriptionRequest{Model: "m", Filename: "a.mp3", MediaType: "audio/mpeg", Audio: []byte("audio")}); err == nil {
 		t.Fatal("Transcribe accepted a backwards interval")
 	}
-	if _, err := client.DescribeImage(context.Background(), VisionRequest{
+	// A box that overruns the image edge is clipped to it, not rejected:
+	// the provider's boxes overrun by a few percent on real pages.
+	outcome, err := client.DescribeImage(context.Background(), VisionRequest{
 		Model: "m", MediaType: "image/png", Image: []byte("image"), Width: 100, Height: 100, PromptVersion: ImageEvidenceNormalizerPromptVersion,
-	}); err == nil {
-		t.Fatal("DescribeImage accepted an out-of-bounds region")
+	})
+	if err != nil || !reflect.DeepEqual(outcome.Regions, []VisionRegion{{Text: "outside", X: 90, Y: 0, Width: 10, Height: 10}}) {
+		t.Fatalf("overrunning region=%+v err=%v", outcome.Regions, err)
+	}
+}
+
+func TestBifrostVisionDropsRegionsOutsideTheImageAndRejectsDegenerateOnes(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		content string
+		regions []VisionRegion
+		invalid bool
+	}{
+		"wholly outside": {content: `{"regions":[{"text":"in","x":1,"y":1,"width":5,"height":5},{"text":"out","x":200,"y":1,"width":5,"height":5}]}`,
+			regions: []VisionRegion{{Text: "in", X: 1, Y: 1, Width: 5, Height: 5}}},
+		"negative origin": {content: `{"regions":[{"text":"edge","x":-4,"y":-2,"width":10,"height":10}]}`,
+			regions: []VisionRegion{{Text: "edge", X: 0, Y: 0, Width: 6, Height: 8}}},
+		"zero width": {content: `{"regions":[{"text":"flat","x":1,"y":1,"width":0,"height":5}]}`, invalid: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			payload, err := json.Marshal(testCase.content)
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"provider":"gemini","model":"m","choices":[{"message":{"role":"assistant","content":` + string(payload) +
+					`},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"total_tokens":30}}`))
+			}))
+			defer server.Close()
+			outcome, err := NewBifrostClient(server.URL, server.Client(), 128).DescribeImage(context.Background(), VisionRequest{
+				Model: "m", MediaType: "image/png", Image: []byte("image"), Width: 100, Height: 100, PromptVersion: ImageEvidenceNormalizerPromptVersion,
+			})
+			if testCase.invalid {
+				if err == nil {
+					t.Fatalf("accepted %s", name)
+				}
+				return
+			}
+			if err != nil || !reflect.DeepEqual(outcome.Regions, testCase.regions) {
+				t.Fatalf("regions=%+v err=%v", outcome.Regions, err)
+			}
+		})
 	}
 }
 
@@ -236,5 +283,49 @@ func TestBifrostCapabilitiesRejectMalformedProviderResults(t *testing.T) {
 		Model: "model", Query: "q", Candidates: []RerankCandidate{{ID: "a", Text: "a"}, {ID: "b", Text: "b"}}, TopN: 2,
 	}); err == nil {
 		t.Fatal("Rerank accepted duplicate result indexes")
+	}
+}
+
+// gemini-3.5-flash-lite fences its JSON and answers an unreadable page with
+// no regions; both are valid. Anything else stays an invalid response.
+func TestBifrostVisionAcceptsFencedJSONAndPagesWithNothingReadable(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		content string
+		regions []VisionRegion
+		invalid bool
+	}{
+		"fenced":       {content: "```json\n{\"regions\":[{\"text\":\"Title\",\"x\":1,\"y\":2,\"width\":30,\"height\":10}]}\n```", regions: []VisionRegion{{Text: "Title", X: 1, Y: 2, Width: 30, Height: 10}}},
+		"fenced empty": {content: "```json\n{\"regions\": []}\n```", regions: []VisionRegion{}},
+		"plain empty":  {content: `{"regions":[]}`, regions: []VisionRegion{}},
+		"no regions":   {content: `{}`, invalid: true},
+		"prose":        {content: "The page is blank.", invalid: true},
+		"extra field":  {content: "```json\n{\"regions\":[],\"note\":\"blank\"}\n```", invalid: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			payload, err := json.Marshal(testCase.content)
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"provider":"gemini","model":"gemini-3.5-flash-lite","choices":[{"message":{"role":"assistant","content":` +
+					string(payload) + `},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"total_tokens":30}}`))
+			}))
+			defer server.Close()
+			outcome, err := NewBifrostClient(server.URL, server.Client(), 128).DescribeImage(context.Background(), VisionRequest{
+				Model: "gemini/gemini-3.5-flash-lite", MediaType: "image/png", Image: []byte("image"), Width: 320, Height: 200,
+				PromptVersion: ImageEvidenceNormalizerPromptVersion,
+			})
+			if testCase.invalid {
+				var modelErr *ModelError
+				if !errors.As(err, &modelErr) || modelErr.Kind != ErrorInvalidResponse {
+					t.Fatalf("err=%v, want invalid response", err)
+				}
+				return
+			}
+			if err != nil || !reflect.DeepEqual(outcome.Regions, testCase.regions) {
+				t.Fatalf("regions=%+v err=%v", outcome.Regions, err)
+			}
+		})
 	}
 }

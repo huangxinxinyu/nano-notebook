@@ -79,8 +79,11 @@ func (a *HTTPAdapter) Render(ctx context.Context, request Request, input []byte)
 		// "render failed"); keep it, since the status alone conflates them.
 		reason, _ := io.ReadAll(io.LimitReader(response.Body, 256))
 		err := fmt.Errorf("document renderer returned status %d: %s", response.StatusCode, strings.TrimSpace(string(reason)))
-		if response.StatusCode == http.StatusServiceUnavailable {
+		switch {
+		case response.StatusCode == http.StatusServiceUnavailable:
 			err = fmt.Errorf("%w: %v", ErrRendererUnavailable, err)
+		case response.StatusCode == http.StatusUnprocessableEntity && strings.HasPrefix(strings.TrimSpace(string(reason)), documentTooLargeReason):
+			err = fmt.Errorf("%w: %v", ErrPageBudgetExceeded, err)
 		}
 		return Result{}, err
 	}

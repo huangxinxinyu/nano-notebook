@@ -46,7 +46,7 @@ func TestConfigRoutesOnlyGeminiEmbeddingAndVisionModelsThroughEnvironmentCredent
 			t.Fatalf("%s gemini provider=%+v configured=%v", path, gemini, ok)
 		}
 		key := gemini.Keys[0]
-		if key.Value != "env.GEMINI_API_KEY" || !reflect.DeepEqual(key.Models, []string{"gemini-embedding-2", "gemini-2.5-flash"}) {
+		if key.Value != "env.GEMINI_API_KEY" || !reflect.DeepEqual(key.Models, []string{"gemini-embedding-2", "gemini-3.5-flash-lite"}) {
 			t.Fatalf("%s gemini key config=%+v", path, key)
 		}
 		if _, ok := config.Providers["openrouter"]; !ok {

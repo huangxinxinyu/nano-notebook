@@ -212,11 +212,14 @@ func TestServiceWithoutQueueRejectsAsSoonAsSlotsAreTaken(t *testing.T) {
 
 func TestServiceTellsTheWorkerWhyADocumentWasRejected(t *testing.T) {
 	for name, testCase := range map[string]struct {
-		err    error
-		reason string
+		err      error
+		reason   string
+		tooLarge bool
 	}{
-		"refused document": {err: fmt.Errorf("%w: exit status 6: PDF has 600 pages, limit 500", documentrender.ErrRequestInvalid),
-			reason: "status 422: document rejected: exit status 6: PDF has 600 pages, limit 500"},
+		"too many pages": {err: fmt.Errorf("%w: %w: exit status 6: PDF has 600 pages, limit 500", documentrender.ErrRequestInvalid, documentrender.ErrPageBudgetExceeded),
+			reason: "status 422: document too large: exit status 6: PDF has 600 pages, limit 500", tooLarge: true},
+		"refused document": {err: fmt.Errorf("%w: exit status 3: PDFium cannot open the document: password required", documentrender.ErrRequestInvalid),
+			reason: "status 422: document rejected: exit status 3: PDFium cannot open the document: password required"},
 		"renderer fault": {err: errors.New("PDF rasterization failed: exit status 5: internal detail"), reason: "status 422: render failed"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -235,8 +238,9 @@ func TestServiceTellsTheWorkerWhyADocumentWasRejected(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, err = adapter.Render(context.Background(), fixture.request, fixture.payload)
-			if err == nil || errors.Is(err, documentrender.ErrRendererUnavailable) || !strings.HasSuffix(err.Error(), testCase.reason) {
-				t.Fatalf("Render error = %v, want suffix %q", err, testCase.reason)
+			if err == nil || errors.Is(err, documentrender.ErrRendererUnavailable) || !strings.HasSuffix(err.Error(), testCase.reason) ||
+				errors.Is(err, documentrender.ErrPageBudgetExceeded) != testCase.tooLarge {
+				t.Fatalf("Render error = %v, want suffix %q and page budget %v", err, testCase.reason, testCase.tooLarge)
 			}
 		})
 	}

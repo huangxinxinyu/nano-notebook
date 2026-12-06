@@ -72,6 +72,24 @@ func TestPDFAdapterUsesVisionOnlyForPagesWithoutUsableNativeText(t *testing.T) {
 	}
 }
 
+// A page the vision model found nothing readable on adds no blocks; the
+// document still publishes from its other pages, and fails without any.
+func TestPDFAdapterSkipsVisualPagesWithNothingReadable(t *testing.T) {
+	blank := normalize.VisualPage{Ordinal: 2, Width: 1224, Height: 1584, Regions: []normalize.ImageRegion{}}
+	artifact, err := normalize.PDFWithVisualPages(normalize.Input{
+		SourceID: "src_blank_page", ExtractionConfigID: "extract-mixed-v1", Format: "pdf", Payload: minimalTextPDF("Native evidence.", ""),
+	}, []normalize.VisualPage{blank})
+	if err != nil || len(artifact.Blocks) != 1 || artifact.Blocks[0].Text != "Native evidence." {
+		t.Fatalf("artifact=%+v err=%v", artifact, err)
+	}
+	blank.Ordinal = 1
+	if _, err := normalize.PDFWithVisualPages(normalize.Input{
+		SourceID: "src_blank_pdf", ExtractionConfigID: "extract-mixed-v1", Format: "pdf", Payload: minimalTextPDF(""),
+	}, []normalize.VisualPage{blank}); err == nil {
+		t.Fatal("published a PDF with nothing readable on any page")
+	}
+}
+
 func minimalTextPDF(pageTexts ...string) []byte {
 	objects := make([]string, 3+2*len(pageTexts))
 	objects[0] = "<< /Type /Catalog /Pages 2 0 R >>"

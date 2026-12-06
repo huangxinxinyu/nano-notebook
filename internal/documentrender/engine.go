@@ -120,7 +120,9 @@ func pdfiumFailure(ctx context.Context, err error) error {
 	var exit interface{ ExitCode() int }
 	if errors.As(err, &exit) {
 		switch exit.ExitCode() {
-		case pdfiumExitUnreadable, pdfiumExitTooManyPages:
+		case pdfiumExitTooManyPages:
+			return fmt.Errorf("%w: %w: %v", ErrRequestInvalid, ErrPageBudgetExceeded, err)
+		case pdfiumExitUnreadable:
 			return fmt.Errorf("%w: %v", ErrRequestInvalid, err)
 		}
 	}
