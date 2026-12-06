@@ -14,6 +14,7 @@ import (
 	"github.com/huangxinxinyu/nano-notebook/internal/agentcatalog"
 	"github.com/huangxinxinyu/nano-notebook/internal/jobs"
 	"github.com/huangxinxinyu/nano-notebook/internal/objectstore"
+	"github.com/huangxinxinyu/nano-notebook/internal/retrieval"
 )
 
 type sourceTextIntegrationOutput struct {
@@ -161,6 +162,41 @@ func TestSourceTextToolsRunAgainstAPinnedRunEndToEnd(t *testing.T) {
 	pages := decode(execute(readSource, "research.executor@39", `{"source_id":"src_text_a","page_start":2,"page_end":4}`))
 	if len(pages.Units) != 3 || pages.Units[0].Page != 2 || pages.Units[2].UnitID != "unit_text_a_4" {
 		t.Fatalf("page range=%+v", pages)
+	}
+	// search_evidence hands the model chunk IDs; read_source must open them.
+	var versionID string
+	var versionConfig []byte
+	if err := api.db.Pool().QueryRow(ctx, `
+		select v.id, v.config_json from agent_run_evidence_set e
+		join retrieval_index_versions v on v.id=e.index_version_id
+		where e.run_id=$1 and e.source_id='src_text_a'
+	`, claimed.RunID).Scan(&versionID, &versionConfig); err != nil {
+		t.Fatal(err)
+	}
+	var indexConfig retrieval.IndexConfig
+	if err := json.Unmarshal(versionConfig, &indexConfig); err != nil {
+		t.Fatal(err)
+	}
+	units := make([]retrieval.Unit, 0, 4)
+	rows, err := api.db.Pool().Query(ctx, `select id,ordinal,kind,text_content from source_evidence_units where revision_id='evr_text_a' order by ordinal`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var unit retrieval.Unit
+		if err := rows.Scan(&unit.ID, &unit.Ordinal, &unit.Kind, &unit.Text); err != nil {
+			t.Fatal(err)
+		}
+		units = append(units, unit)
+	}
+	rows.Close()
+	chunks, err := retrieval.BuildChunks(versionID, "evr_text_a", units, indexConfig.Chunk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byChunk := decode(execute(readSource, "research.executor@53", `{"source_id":"src_text_a","unit_id":"`+chunks[0].ID+`"}`))
+	if len(byChunk.Units) == 0 || byChunk.Units[0].UnitID != chunks[0].UnitRefs[0].UnitID {
+		t.Fatalf("read by chunk_id=%+v", byChunk)
 	}
 	for _, input := range []string{
 		`{"source_id":"src_text_unpinned","page_start":1,"page_end":1}`,

@@ -12,6 +12,7 @@ type researchSourceImportState struct {
 	SourceState    string
 	JobStatus      string
 	ErrorCode      string
+	RequestedURL   string
 	Searchable     bool
 	RetrievalError string
 }
@@ -19,7 +20,7 @@ type researchSourceImportState struct {
 func (r *ResearchRuntime) loadResearchSourceImportProjection(ctx context.Context, runID string) (string, error) {
 	rows, err := r.pool.Query(ctx, `
 		select coalesce(imported.source_id,''),imported.action_id,
-			coalesce(source.state,''),coalesce(job.status,''),coalesce(job.last_error_code,''),
+			coalesce(source.state,''),coalesce(job.status,''),coalesce(job.last_error_code,''),imported.requested_url,
 			exists(
 				select 1 from agent_run_evidence_set evidence
 				join source_evidence_revisions revision on revision.id=evidence.evidence_revision_id
@@ -41,7 +42,7 @@ func (r *ResearchRuntime) loadResearchSourceImportProjection(ctx context.Context
 	states := make([]researchSourceImportState, 0)
 	for rows.Next() {
 		var state researchSourceImportState
-		if err := rows.Scan(&state.SourceID, &state.ActionID, &state.SourceState, &state.JobStatus, &state.ErrorCode, &state.Searchable, &state.RetrievalError); err != nil {
+		if err := rows.Scan(&state.SourceID, &state.ActionID, &state.SourceState, &state.JobStatus, &state.ErrorCode, &state.RequestedURL, &state.Searchable, &state.RetrievalError); err != nil {
 			return "", err
 		}
 		states = append(states, state)
@@ -64,6 +65,11 @@ func formatResearchSourceImportProjection(states []researchSourceImportState) st
 			identity = "import:" + item.ActionID
 		}
 		state, searchable, reason := projectedResearchSourceImportState(item)
+		// The URL ties a source_id back to the document the model asked
+		// for; without it a failed import was later cited as read.
+		if url := strings.TrimSpace(item.RequestedURL); url != "" {
+			identity += " (" + url + ")"
+		}
 		fmt.Fprintf(&builder, "- %s: %s", identity, state)
 		if reason != "" {
 			fmt.Fprintf(&builder, ", %s", reason)

@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/huangxinxinyu/nano-notebook/internal/models"
+	"github.com/huangxinxinyu/nano-notebook/internal/retrieval"
 )
 
 const (
@@ -81,7 +82,7 @@ func (readSourceAction) Available(execution Execution) (bool, string) {
 func (readSourceAction) Definition() models.ActionDefinition {
 	return models.ActionDefinition{
 		Name:        readSourceActionName,
-		Description: "Read a pinned Source's original text in order, as Evidence Units. Give source_id and exactly one locator: entry_id from inspect_source, page_start and page_end (at most 10 pages, PDF only), or unit_id from search_text or search_evidence with optional before and after unit counts. When complete=false, call again with the returned next input. Units are verbatim text you may quote in record_claim.",
+		Description: "Read a pinned Source's original text in order, as Evidence Units. Give source_id and exactly one locator: entry_id from inspect_source, page_start and page_end (at most 10 pages, PDF only), or unit_id with optional before and after unit counts: a unit_id from search_text, an evidence_ranges unit_id from search_evidence, or a search_evidence chunk_id. When complete=false, call again with the returned next input. Units are verbatim text you may quote in record_claim.",
 		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["source_id"],"properties":{"source_id":{"type":"string","minLength":1,"maxLength":128},"entry_id":{"type":"string","minLength":1,"maxLength":128},"page_start":{"type":"integer","minimum":1},"page_end":{"type":"integer","minimum":1},"unit_id":{"type":"string","minLength":1,"maxLength":128},"before":{"type":"integer","minimum":0,"maximum":40},"after":{"type":"integer","minimum":0,"maximum":40},"from_unit_id":{"type":"string","minLength":1,"maxLength":128}}}`),
 	}
 }
@@ -152,6 +153,7 @@ func (a readSourceAction) Execute(ctx context.Context, request ActionRequest) (A
 		return ActionResult{Status: ActionDomainError, ErrorCode: "evidence_scope_unavailable"}, nil
 	}
 	document := documents[0]
+	input = resolveReadSourceChunk(document, input)
 	indexes, scope, code, err := a.selectUnits(ctx, document, input)
 	if err != nil {
 		return ActionResult{}, err
@@ -182,6 +184,40 @@ func (a readSourceAction) Execute(ctx context.Context, request ActionRequest) (A
 		return ActionResult{}, err
 	}
 	return ActionResult{Status: ActionSucceeded, Output: encoded}, nil
+}
+
+// resolveReadSourceChunk turns a search_evidence chunk_id given as unit_id
+// into the chunk's first Evidence Unit, reading at least the whole chunk.
+// Models pass the result's top-level chunk_id far more often than the unit_id
+// nested in evidence_ranges, and refusing it hid ready Sources from the Run.
+func resolveReadSourceChunk(document SourceTextDocument, input readSourceInput) readSourceInput {
+	if !strings.HasPrefix(input.UnitID, "chunk_") || document.IndexVersion.ID == "" {
+		return input
+	}
+	units := make([]retrieval.Unit, len(document.Units))
+	for index, unit := range document.Units {
+		units[index] = retrieval.Unit{ID: unit.ID, Ordinal: unit.Ordinal, Kind: unit.Kind, Text: unit.Text}
+	}
+	chunks, err := retrieval.BuildChunks(document.IndexVersion.ID, document.RevisionID, units, document.IndexVersion.Config.Chunk)
+	if err != nil {
+		return input
+	}
+	for _, chunk := range chunks {
+		if chunk.ID != input.UnitID || len(chunk.UnitRefs) == 0 {
+			continue
+		}
+		span := make(map[string]struct{}, len(chunk.UnitRefs))
+		for _, ref := range chunk.UnitRefs {
+			span[ref.UnitID] = struct{}{}
+		}
+		input.UnitID = chunk.UnitRefs[0].UnitID
+		if input.After == nil {
+			after := min(max(readSourceDefaultAfter, len(span)-1), readSourceMaxNeighbors)
+			input.After = &after
+		}
+		return input
+	}
+	return input
 }
 
 // selectUnits resolves the locator to ordered unit indexes inside document.

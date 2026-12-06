@@ -466,3 +466,40 @@ func TestSourceTextPublicActivityReusesExistingKinds(t *testing.T) {
 		t.Fatalf("read=%+v", read)
 	}
 }
+
+func TestReadSourceAcceptsSearchEvidenceChunkID(t *testing.T) {
+	document := pdfTextDocument("src_a", 4, 3, func(page, index int) string {
+		return fmt.Sprintf("p%d-u%d ", page, index) + strings.Repeat("chunked evidence ", 12)
+	})
+	document.IndexVersion = retrieval.IndexVersion{ID: "riv_test", Config: retrieval.IndexConfig{
+		Chunk: retrieval.ChunkConfig{MaxRunes: 512, OverlapRunes: 64},
+	}}
+	units := make([]retrieval.Unit, len(document.Units))
+	for index, unit := range document.Units {
+		units[index] = retrieval.Unit{ID: unit.ID, Ordinal: unit.Ordinal, Kind: unit.Kind, Text: unit.Text}
+	}
+	chunks, err := retrieval.BuildChunks("riv_test", document.RevisionID, units, document.IndexVersion.Config.Chunk)
+	if err != nil || len(chunks) < 3 {
+		t.Fatalf("chunks=%d err=%v", len(chunks), err)
+	}
+	chunk := chunks[2]
+	action := NewReadSourceAction(&sourceTextBackendStub{documents: []SourceTextDocument{document}})
+	output := decodeReadSourceOutput(t, mustExecute(t, action, researchTextRequest(`{"source_id":"src_a","unit_id":"`+chunk.ID+`"}`)))
+	read := make(map[string]bool, len(output.Units))
+	for _, unit := range output.Units {
+		read[unit.UnitID] = true
+	}
+	for _, ref := range chunk.UnitRefs {
+		if !read[ref.UnitID] {
+			t.Fatalf("chunk unit %s not read; scope=%+v units=%d", ref.UnitID, output.Scope, len(output.Units))
+		}
+	}
+	if output.Scope.UnitID != chunk.UnitRefs[0].UnitID {
+		t.Fatalf("scope=%+v, want the chunk's first unit", output.Scope)
+	}
+
+	unknown := mustExecute(t, action, researchTextRequest(`{"source_id":"src_a","unit_id":"chunk_00000000000000000000000000000000"}`))
+	if unknown.Status != ActionDomainError || unknown.ErrorCode != "evidence_scope_unavailable" {
+		t.Fatalf("unknown chunk=%+v", unknown)
+	}
+}

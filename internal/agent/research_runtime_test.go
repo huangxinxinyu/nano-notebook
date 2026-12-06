@@ -395,21 +395,22 @@ func TestResearchSourceImportProjectionContainsOnlyLifecycleState(t *testing.T) 
 	projection := formatResearchSourceImportProjection([]researchSourceImportState{
 		{SourceID: "src_pending", SourceState: "normalizing", JobStatus: "running"},
 		{SourceID: "src_ready", SourceState: "ready", JobStatus: "succeeded", Searchable: true},
-		{SourceID: "src_failed", SourceState: "failed", JobStatus: "failed", ErrorCode: "extraction_invalid"},
+		{SourceID: "src_failed", SourceState: "failed", JobStatus: "failed", ErrorCode: "extraction_invalid", RequestedURL: "https://example.com/watanabe.pdf"},
 		{SourceID: "src_review", SourceState: "qualifying", JobStatus: "succeeded"},
 	})
 	for _, required := range []string{
 		"Pending Source Imports:",
 		"src_pending: processing, not searchable",
 		"src_ready: ready, searchable",
-		"src_failed: failed, extraction_invalid, not searchable",
+		"src_failed (https://example.com/watanabe.pdf): failed, extraction_invalid, not searchable",
 		"src_review: review_required, not searchable",
 	} {
 		if !strings.Contains(projection, required) {
 			t.Fatalf("projection missing %q:\n%s", required, projection)
 		}
 	}
-	for _, forbidden := range []string{"worker log", "%PDF", "https://"} {
+	// The requested URL is the model's own input; nothing fetched may leak.
+	for _, forbidden := range []string{"worker log", "%PDF", "cdn.example.com"} {
 		if strings.Contains(projection, forbidden) {
 			t.Fatalf("projection leaked %q:\n%s", forbidden, projection)
 		}
