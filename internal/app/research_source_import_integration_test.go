@@ -1111,7 +1111,7 @@ func TestResearchPDFImportReadyExtendsRunScopeAndReturnsPageAwareEvidence(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(request.Messages) == 0 || !strings.Contains(request.Messages[0].Content, imported.SourceID+": ready, searchable") ||
+	if len(request.Messages) == 0 || !strings.Contains(request.Messages[0].Content, imported.SourceID+" (https://example.com/ready.pdf): ready, searchable") ||
 		strings.Contains(request.Messages[0].Content, unitText) {
 		t.Fatalf("Research state projection=%s", request.Messages[0].Content)
 	}

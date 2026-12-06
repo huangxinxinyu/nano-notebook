@@ -153,9 +153,10 @@ func (a *readURLAction) executeSourceFirst(ctx context.Context, request ActionRe
 			RequestedURL string `json:"requested_url"`
 			FinalURL     string `json:"final_url"`
 			MediaType    string `json:"media_type"`
+			Note         string `json:"note"`
 		}{
 			Outcome: "pdf_requires_source_import", RequestedURL: input.URL,
-			FinalURL: content.FinalURL, MediaType: webreader.MediaTypePDF,
+			FinalURL: content.FinalURL, MediaType: webreader.MediaTypePDF, Note: researchPDFNotReadNote,
 		})
 		if err != nil {
 			return ActionResult{}, err
@@ -178,6 +179,10 @@ func (a *readURLAction) executeSourceFirst(ctx context.Context, request ActionRe
 	}
 	return ActionResult{Status: ActionSucceeded, Output: payload}, nil
 }
+
+// researchPDFNotReadNote keeps a PDF redirect from reading as a successful
+// read: Runs have cited such URLs as "read" although no text came back.
+const researchPDFNotReadNote = "No text was read from this PDF. Import it with save_url_as_source, then use search_evidence or inspect_source once it is ready. Until one of them returns its text, do not cite it or describe it as read."
 
 // arXiv abstract pages have no extractable main body, and arXiv PDFs need a
 // slow Source import. Their HTML renderings read directly, so an arXiv

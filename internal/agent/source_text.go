@@ -12,6 +12,7 @@ import (
 
 	"github.com/huangxinxinyu/nano-notebook/internal/agentcatalog"
 	"github.com/huangxinxinyu/nano-notebook/internal/objectstore"
+	"github.com/huangxinxinyu/nano-notebook/internal/retrieval"
 	"github.com/huangxinxinyu/nano-notebook/internal/sourcemap"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -40,6 +41,9 @@ type SourceTextDocument struct {
 	RevisionID string
 	Title      string
 	Units      []sourceInspectionUnit
+	// IndexVersion is the Run's pinned retrieval index, whose chunking
+	// resolves a search_evidence chunk_id back to these Units.
+	IndexVersion retrieval.IndexVersion
 }
 
 type SourceTextBackend interface {
@@ -92,7 +96,7 @@ func (s *SourceTextService) LoadSourceTexts(ctx context.Context, attempt Attempt
 		}
 		documents = append(documents, SourceTextDocument{
 			NotebookID: scope.NotebookID, SourceID: evidence.SourceID, RevisionID: evidence.RevisionID,
-			Title: evidence.Title, Units: units,
+			Title: evidence.Title, Units: units, IndexVersion: scope.Version,
 		})
 	}
 	if err := tx.Commit(ctx); err != nil {

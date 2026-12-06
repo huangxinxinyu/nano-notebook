@@ -141,7 +141,8 @@ func TestPinnedV9ResearchReadURLRedirectsPDFToPermanentSourceImportWithoutBodyOr
 	if json.Unmarshal(result.Output, &output) != nil || string(output["outcome"]) != `"pdf_requires_source_import"` ||
 		string(output["requested_url"]) != `"https://example.com/paper"` ||
 		string(output["final_url"]) != `"https://cdn.example.com/paper.pdf"` ||
-		string(output["media_type"]) != `"application/pdf"` {
+		string(output["media_type"]) != `"application/pdf"` ||
+		!strings.Contains(string(output["note"]), "No text was read") {
 		t.Fatalf("output=%s", result.Output)
 	}
 	for _, forbidden := range [][]byte{
